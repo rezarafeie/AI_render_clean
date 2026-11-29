@@ -1478,7 +1478,7 @@ export const api = {
           xhr.send(file.slice(part.start, part.end));
         });
         try {
-          await Promise.all(Array.from({ length: 3 }, async () => {
+          await Promise.all(Array.from({ length: 6 }, async () => {
             for (let part = pending.shift(); part; part = pending.shift()) {
               for (let attempt = 0; ; attempt++) {
                 try { await putPiece(part); break; }
