@@ -1456,14 +1456,23 @@ export const api = {
         let sendingParts = true;                                    // a failure while the pieces travel to storage (the phone cannot reach it) falls back to the server's own upload
         let processed = file.size - pending.reduce((bytes, part) => bytes + part.end - part.start, 0);
         onProgress?.(Math.floor(processed / file.size * 95));
+        const timed = (ms: number) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); signal?.addEventListener("abort", () => c.abort(), { once: true }); return { signal: c.signal, done: () => clearTimeout(t) }; };
         try {
+          // A network that swallows the connection (no error, no answer) would leave the upload at 0% for ever: prove storage is reachable first.
+          const probe = timed(8000);
+          try { await fetch(started.parts[0].url, { method: "HEAD", mode: "no-cors", signal: probe.signal, credentials: "omit", referrerPolicy: "no-referrer" }); }
+          catch { if (!signal?.aborted) throw new Error("Storage is not reachable from this network"); throw new Error("Upload was cancelled"); }
+          finally { probe.done(); }
           await Promise.all(Array.from({ length: 3 }, async () => {
             for (let part = pending.shift(); part; part = pending.shift()) {
               for (let attempt = 0; ; attempt++) {
                 try {
-                  const uploaded = await fetch(part.url, { method: "PUT", body: file.slice(part.start, part.end),
-                    signal, credentials: "omit", referrerPolicy: "no-referrer" });
-                  if (!uploaded.ok) throw new Error("Storage did not accept the video part");
+                  const limit = timed(120000);                         // one piece that has not gone through in two minutes counts as a failed try
+                  try {
+                    const uploaded = await fetch(part.url, { method: "PUT", body: file.slice(part.start, part.end),
+                      signal: limit.signal, credentials: "omit", referrerPolicy: "no-referrer" });
+                    if (!uploaded.ok) throw new Error("Storage did not accept the video part");
+                  } finally { limit.done(); }
                   break;
                 } catch (error) {
                   if (signal?.aborted || attempt >= 3) throw error;
