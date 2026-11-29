@@ -24,7 +24,7 @@ from app.studio_store import repo
 CHUNK_SIZE = 8 * 1024**2
 MAX_CHUNK = 32 * 1024**2
 MAX_RESUMABLE = {**MAX_BYTES, "video": 10 * 1024**3}
-DISK_RESERVE = 5 * 1024**3          # never fill the disk: keep room for the render work that follows
+DISK_RESERVE = int(float(os.environ.get("UPLOAD_DISK_RESERVE_GB", "2")) * 1024**3)          # never fill the disk: keep room for the render work that follows
 MAX_ACTIVE = 2                      # unfinished uploads per user
 TTL = 48 * 3600
 
