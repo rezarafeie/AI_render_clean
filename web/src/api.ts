@@ -397,6 +397,27 @@ async function j<T>(r: Response): Promise<T> {
   }
 }
 
+/** One piece of a resumable upload with the bytes that left the device reported as they go (a fetch only says "done"): the bar moves smoothly on a slow link. */
+async function putChunk(url: string, body: Blob, onBytes: (sent: number) => void, signal?: AbortSignal): Promise<Response> {
+  await ensureFreshToken();
+  return new Promise<Response>((resolve, reject) => {
+    if (signal?.aborted) { reject(new Error("Upload was cancelled")); return; }
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const done = () => signal?.removeEventListener("abort", abort);
+    xhr.open("PUT", url);
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    const token = getToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.upload.onprogress = event => { if (event.lengthComputable) onBytes(event.loaded); };
+    xhr.onload = () => { done(); resolve(new Response(xhr.responseText, { status: xhr.status, statusText: xhr.statusText })); };
+    xhr.onerror = () => { done(); reject(new Error("Upload failed: network error")); };
+    xhr.onabort = () => { done(); reject(new Error(signal?.aborted ? "Upload was cancelled" : "Upload failed: network error")); };
+    xhr.send(body);
+  });
+}
+
 async function uploadWithProgress<T>(url: string, body: FormData,
   onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<T> {
   await ensureFreshToken();
@@ -1520,7 +1541,7 @@ export const api = {
       const end = Math.min(received + chunk, file.size);
       let response: Response;
       try {
-        response = await authFetch(`${base}/${started.id}?offset=${received}`, { method: "PUT", headers: { "content-type": "application/octet-stream" }, body: file.slice(received, end), signal });
+        response = await putChunk(`${base}/${started.id}?offset=${received}`, file.slice(received, end), sent => onProgress?.(Math.min(99, Math.round((received + sent) / file.size * 100))), signal);
       } catch (error) {
         if (signal?.aborted) throw error;
         if (++failures > 8) throw new Error("Upload failed: the connection kept dropping. Choose the same file again to continue.");
