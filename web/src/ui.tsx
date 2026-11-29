@@ -68,8 +68,25 @@ export function loadError(error: unknown, action: string): string {
   return connectionError(error) ? "" : friendlyError(error, action);
 }
 
+/** An upload that failed says exactly what the server said (status, code, reason), in Persian where the reason is known; never one repeated sentence. */
+export function uploadFailure(message: string): string {
+  const match = /^(\d{3}) ?([\s\S]*)$/.exec(message.trim());
+  const status = match?.[1] || "";
+  const detail = (match?.[2] || message).trim().slice(0, 300);
+  const technical = `\n\nجزئیات فنی: ${status ? `HTTP ${status} · ` : ""}${detail || "بدون پیام از سرور"}`;
+  if (status === "507") return `آپلود انجام نشد: فضای دیسک سرور برای بررسی این ویدیو کافی نیست. فایل به سرور رسید، اما سرور باید برای بررسی‌اش یک نسخه از آن را ذخیره کند و حجم فایل به‌علاوهٔ ۵ گیگابایت حاشیهٔ امن باید خالی باشد. این از فرمت یا گوشی شما نیست؛ باید فضای سرور آزاد شود.${technical}`;
+  if (status === "413") return `آپلود انجام نشد: حجم فایل از سقف مجاز بیشتر است.${technical}`;
+  if (status === "409") return `آپلود انجام نشد: بخش‌هایی از ویدیو به سرور نرسید. همان فایل را دوباره انتخاب کنید تا از همان‌جا ادامه یابد.${technical}`;
+  if (status === "422") return `آپلود انجام نشد: حجم فایلی که سرور ذخیره کرد با فایل اصلی برابر نبود. دوباره امتحان کنید.${technical}`;
+  if (status === "401" || status === "403") return `آپلود انجام نشد: نشست شما منقضی شده یا دسترسی ندارید. دوباره وارد شوید.${technical}`;
+  if (/^5\d\d$/.test(status)) return `آپلود انجام نشد: سرور خطا داد.${technical}`;
+  if (/network|failed to fetch|load failed|storage did not accept/i.test(message)) return `آپلود انجام نشد: اتصال با سرور یا فضای ذخیره‌سازی قطع شد.${technical}`;
+  return `آپلود انجام نشد.${technical}`;
+}
+
 export function friendlyError(error: unknown, action = "complete this action"): string {
   const message = error instanceof Error ? error.message : String(error ?? "");
+  if (/upload/i.test(action)) { const exact = uploadFailure(message); if (exact) return exact; }
   if (/^402 /.test(message) && /اعتبار/.test(message)) return "اعتبار شما تمام شده است. برای ادامه، اعتبار بخرید یا افزایش دهید.";
   if (/^409 Provider lm_gateway is not configured/.test(message)) return "ادامهٔ تولید انجام نشد: مسیر تولید تصویر (photorealistic_image) در تنظیمات AI فعال نیست یا کلید Gateway در دسترس نیست. کلید مدل متنی به‌تنهایی کافی نیست. استوری‌بورد شما حفظ شده است؛ مسیر تصویر را تنظیم کنید یا از تصاویر واقعی محصول استفاده کنید.";
   if (/^503 EditorGPT Medium/.test(message)) return "EditorGPT Medium در این نصب در دسترس نیست. برای ادامه، خودتان EditorGPT Lite را از منوی کنار + انتخاب کنید؛ موتور خودکار تغییر نکرده است.";
