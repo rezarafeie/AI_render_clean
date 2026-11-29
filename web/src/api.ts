@@ -1456,31 +1456,39 @@ export const api = {
         let sendingParts = true;                                    // a failure while the pieces travel to storage (the phone cannot reach it) falls back to the server's own upload
         let processed = file.size - pending.reduce((bytes, part) => bytes + part.end - part.start, 0);
         onProgress?.(Math.floor(processed / file.size * 95));
-        const timed = (ms: number) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); signal?.addEventListener("abort", () => c.abort(), { once: true }); return { signal: c.signal, done: () => clearTimeout(t) }; };
+        // Each piece goes with XMLHttpRequest so the bar moves with the bytes that left the phone (a piece is 16 MB: on a slow mobile upload one piece takes minutes,
+        // and a bar that only moves when a whole piece is done sits at 0%). A piece that sends nothing for 20 s is a failed try.
+        const total = file.size;
+        const inFlight = new Map<number, number>();
+        const shown = () => { let sent = processed; inFlight.forEach(value => { sent += value; }); onProgress?.(Math.min(95, Math.floor(sent / total * 95))); };
+        const putPiece = (part: { start: number; end: number; url: string }) => new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          let stall: ReturnType<typeof setTimeout>;
+          const arm = () => { clearTimeout(stall); stall = setTimeout(() => { xhr.abort(); reject(new Error("Storage is not receiving data from this network")); }, 20000); };
+          const cancel = () => { clearTimeout(stall); xhr.abort(); reject(new Error("Upload was cancelled")); };
+          const finish = (fn: () => void) => { clearTimeout(stall); signal?.removeEventListener("abort", cancel); inFlight.delete(part.start); fn(); };
+          if (signal?.aborted) { reject(new Error("Upload was cancelled")); return; }
+          signal?.addEventListener("abort", cancel, { once: true });
+          xhr.open("PUT", part.url);
+          xhr.upload.onprogress = event => { arm(); inFlight.set(part.start, event.loaded); shown(); };
+          xhr.onload = () => finish(() => xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Storage did not accept the video part (${xhr.status})`)));
+          xhr.onerror = () => finish(() => reject(new Error("Storage connection failed")));
+          xhr.onabort = () => finish(() => reject(new Error("Storage connection was aborted")));
+          arm();
+          xhr.send(file.slice(part.start, part.end));
+        });
         try {
-          // A network that swallows the connection (no error, no answer) would leave the upload at 0% for ever: prove storage is reachable first.
-          const probe = timed(8000);
-          try { await fetch(started.parts[0].url, { method: "HEAD", mode: "no-cors", signal: probe.signal, credentials: "omit", referrerPolicy: "no-referrer" }); }
-          catch { if (!signal?.aborted) throw new Error("Storage is not reachable from this network"); throw new Error("Upload was cancelled"); }
-          finally { probe.done(); }
           await Promise.all(Array.from({ length: 3 }, async () => {
             for (let part = pending.shift(); part; part = pending.shift()) {
               for (let attempt = 0; ; attempt++) {
-                try {
-                  const limit = timed(120000);                         // one piece that has not gone through in two minutes counts as a failed try
-                  try {
-                    const uploaded = await fetch(part.url, { method: "PUT", body: file.slice(part.start, part.end),
-                      signal: limit.signal, credentials: "omit", referrerPolicy: "no-referrer" });
-                    if (!uploaded.ok) throw new Error("Storage did not accept the video part");
-                  } finally { limit.done(); }
-                  break;
-                } catch (error) {
+                try { await putPiece(part); break; }
+                catch (error) {
                   if (signal?.aborted || attempt >= 3) throw error;
                   await new Promise(resolve => setTimeout(resolve, 600 * 2 ** attempt));
                 }
               }
               processed += part.end - part.start;
-              onProgress?.(Math.floor(processed / file.size * 95));
+              shown();
             }
           }));
           sendingParts = false;
