@@ -37,9 +37,11 @@ export function useAuthenticatedMediaUrl(url: string | null | undefined): string
 
 type Props = { as: "img" | "audio" | "video"; src: string; posterSrc?: string } & Record<string, any>;
 
-const DownloadedMedia = React.forwardRef<any, Props>(({ as, src, posterSrc, ...props }, ref) => {
+const DownloadedMedia = React.forwardRef<any, Props>(({ as, src, posterSrc, loading, ...props }, ref) => {
   const elementRef = React.useRef<HTMLElement | null>(null);
-  const [visible, setVisible] = React.useState(as !== "img" || props.loading !== "lazy");
+  // `loading="lazy"` is honoured here by the observer below; it is not passed to the <img>, because a lazy image whose address is a blob that arrives later can stay
+  // unpainted in iOS Safari (the alt text shows) even though the file was downloaded.
+  const [visible, setVisible] = React.useState(as !== "img" || loading !== "lazy");
   React.useEffect(() => {
     if (visible || !elementRef.current) return;
     if (!("IntersectionObserver" in window)) { setVisible(true); return; }

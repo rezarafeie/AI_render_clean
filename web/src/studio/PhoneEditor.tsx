@@ -94,7 +94,7 @@ export function PhoneEditor({ src, base, values, disabled, onChange, tools, open
   const title = tools.find(([id]) => id === open)?.[1] || "";
 
   return <div className="pe" dir="rtl">
-    <div className="pe-top">
+    <div className="pe-top" data-sheet={open !== null || undefined}>
       <div className="pe-stage" aria-label="پیش‌نمایش زندهٔ تغییرات">
         <AuthenticatedMedia as="video" ref={video} src={src} muted playsInline preload="metadata"
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onLoadedMetadata={(e: any) => { setTime(t => ({ ...t, total: e.currentTarget.duration || 0 })); setPlayUrl((e.currentTarget.currentSrc || "").split("#")[0]); }}
