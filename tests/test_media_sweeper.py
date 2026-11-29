@@ -83,3 +83,13 @@ def test_scratch_goes_only_for_idle_films(tmp_path, monkeypatch):
     assert not (base / "done" / "v1" / ".cache").exists() and not (base / "done" / "v1" / "out").exists()
     assert (base / "done" / "v1" / "motion.mp4").exists()
     assert (base / "busy" / "v1" / ".cache").exists() and (base / "busy" / "v1" / "out").exists()
+
+
+def test_a_leftover_lock_file_does_not_block_archiving(tmp_path, monkeypatch):
+    setup(tmp_path, monkeypatch)
+    video = tmp_path / "studio" / "7" / "c1" / "attachments" / "clip.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"k" * 3000)
+    video.with_name("clip.mp4.r2.lock").write_text("")
+    old(video)
+    assert media_sweeper.archive_all(apply=True)["archived"] == 1 and not video.exists()

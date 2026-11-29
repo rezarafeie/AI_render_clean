@@ -37,6 +37,25 @@ def _root() -> Path:
     return Path(settings.JOBS_DIR).expanduser().resolve()
 
 
+def _restoring(path: Path) -> bool:
+    """True while `media_archive.materialize` holds this file's lock (the lock file itself stays behind after a restore, so its existence says nothing)."""
+    import fcntl
+
+    lock = path.with_name(path.name + ".r2.lock")
+    if not lock.exists():
+        return False
+    try:
+        with lock.open("a") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(stream, fcntl.LOCK_UN)
+    except OSError:
+        return True
+    return False
+
+
 def _quiet(path: Path, seconds: float) -> bool:
     try:
         return time.time() - path.stat().st_mtime > seconds
@@ -143,7 +162,7 @@ def archive_all(*, apply: bool, limit_bytes: int | None = None) -> dict:
         for path, owner in source:
             if path.suffix.lower() not in VIDEOS or not path.is_file() or path.is_symlink() or not _quiet(path, MIN_AGE):
                 continue
-            if path.with_name(path.name + ".r2.lock").exists():
+            if _restoring(path):
                 continue
             seen += 1
             try:
