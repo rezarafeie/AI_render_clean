@@ -93,3 +93,22 @@ def test_a_leftover_lock_file_does_not_block_archiving(tmp_path, monkeypatch):
     video.with_name("clip.mp4.r2.lock").write_text("")
     old(video)
     assert media_sweeper.archive_all(apply=True)["archived"] == 1 and not video.exists()
+
+
+def test_a_jobs_raw_video_stays_while_the_job_is_recent(tmp_path, monkeypatch):
+    from app import jobs
+    setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(jobs, "get_job", lambda name: SimpleNamespace(user_id="3"))
+    raw = tmp_path / "abc123abc123" / "raw" / "source.mp4"
+    export = tmp_path / "abc123abc123" / "exports" / "out.mp4"
+    for path in (raw, export):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"v" * 2000)
+        old(path)                                          # quiet for an hour, but the folder is not idle for a week
+    media_sweeper.archive_all(apply=True)
+    assert raw.exists() and not export.exists()            # the finished export goes, the source a running job may still read stays
+    for current, dirs, files in os.walk(raw.parent.parent):   # the whole folder, the export's new receipt included, idle for more than a week
+        for name in [*dirs, *files, "."]:
+            old(os.path.join(current, name), 8 * 86400)
+    media_sweeper.archive_all(apply=True)
+    assert not raw.exists()

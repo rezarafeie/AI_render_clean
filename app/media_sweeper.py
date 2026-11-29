@@ -29,6 +29,7 @@ log = logging.getLogger("media_sweeper")
 
 MIN_AGE = 20 * 60            # a video must have been quiet this long before it is archived
 SCRATCH_AGE = 3 * 3600       # a film's / job's scratch goes after this long without a write
+RAW_IDLE = 7 * 86400         # a job's raw source video is archived only after its whole folder has been idle this long
 ACTIVE = {"queued", "writing", "checking", "rendering", "running", "pending", "building"}
 VIDEOS = set(media_archive.VIDEO_TYPES)
 
@@ -150,7 +151,12 @@ def _job_targets(root: Path):
             job = None
         owner = str(job.user_id or "") if job else ""
         if owner:
+            # A job's exports are finished videos. Its raw source is read by every later step of the job (cuts, shots, a retry, an edit), and not every one of them
+            # restores it from R2 first, so the raw video only goes once nothing in the job's folder has been written for a week.
+            raw_may_go = _tree_quiet(folder, RAW_IDLE)
             for item in videos:
+                if item.parent.name == "raw" and not raw_may_go:
+                    continue
                 yield item, owner
 
 
