@@ -1453,6 +1453,7 @@ export const api = {
         const started = await j<{ id: string; attachment?: StudioAttachment; parts: { start: number; end: number; url: string }[] }>(response);
         if (started.attachment) { onProgress?.(100); return started.attachment; }
         const pending = [...started.parts];
+        let sendingParts = true;                                    // a failure while the pieces travel to storage (the phone cannot reach it) falls back to the server's own upload
         let processed = file.size - pending.reduce((bytes, part) => bytes + part.end - part.start, 0);
         onProgress?.(Math.floor(processed / file.size * 95));
         try {
@@ -1473,6 +1474,7 @@ export const api = {
               onProgress?.(Math.floor(processed / file.size * 95));
             }
           }));
+          sendingParts = false;
           const statusUrl = `${direct}/${started.id}`;
           let result = await j<{ attachment?: StudioAttachment }>(await authFetch(`${statusUrl}/complete`, { method: "POST", signal }));
           while (!result.attachment) {
@@ -1482,8 +1484,9 @@ export const api = {
           onProgress?.(100);
           return result.attachment;
         } catch (error) {
-          if (signal?.aborted) await authFetch(`${direct}/${started.id}`, { method: "DELETE" }).catch(() => {});
-          throw error;
+          if (signal?.aborted || !sendingParts) { if (signal?.aborted) await authFetch(`${direct}/${started.id}`, { method: "DELETE" }).catch(() => {}); throw error; }
+          await authFetch(`${direct}/${started.id}`, { method: "DELETE" }).catch(() => {});
+          onProgress?.(0);                                          // storage was unreachable from here: send the same file through the server instead
         }
       }
     }
