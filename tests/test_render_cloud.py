@@ -943,3 +943,34 @@ def test_an_exhausted_budget_or_busy_worker_falls_back_to_the_server_instead_of_
     monkeypatch.setattr(service, 'provision', lambda *a, **k: (_ for _ in ()).throw(Conflict('Budget limit')))
     with pytest.raises(service.CloudRenderError):
         service.render_prepared(project, tmp_path/'out.mp4', **{**args, 'config': config.model_copy(update={'override': 'runpod_cpu'})})
+
+
+def test_a_refused_pod_falls_back_to_the_server_and_rests_the_data_center(tmp_path, monkeypatch):
+    """The provider refused to create the Pod (HTTP 400): nothing exists in the cloud and nothing is billed, so the video renders on the server."""
+    import json
+    from app.render_cloud import service
+    from app.render_cloud.provider import ProviderError
+    from app.render_cloud.settings import CloudSettings
+    class Provider:
+        def close(self): pass
+        def list(self): return []
+    monkeypatch.setattr(service, 'object_store', lambda cfg: object())
+    monkeypatch.setattr(service.RunPod, 'from_settings', lambda config: Provider())
+    project = tmp_path/'project'; project.mkdir(); (project/'index.html').write_bytes(b'page')
+    profiles = tmp_path/'benchmarks.json'
+    profiles.write_text(json.dumps([{'engine':'hyperframes_page','backend':'runpod_cpu','width':160,'height':90,'fps':30,'max_duration':30,'end_to_end_seconds':10,
+                                    'estimated_usd':.01,'parity_verified':True,'image_digest':IMAGE,'hourly_usd':.1,'hardware_id':'cpu','min_memory_gb':8}]))
+    config = CloudSettings(enable_cloud_render=True, enable_runpod_cpu=True, sandbox_verified=True, network_namespace_verified=True, admin_user_ids='user', image=IMAGE,
+                           cpu_ids='cpu', max_wall_seconds=60, ledger=tmp_path/'ledger.db', benchmarks=profiles, runpod_api_key='fake-key')
+    stages = []
+    args = dict(user='user', project_id='project', engine='hyperframes_page', duration=1, width=160, height=90, config=config, on_stage=lambda *a: stages.append(a))
+    monkeypatch.setattr(service, 'provision', lambda *a, **k: (_ for _ in ()).throw(ProviderError('provisioning_rejected')))
+    assert service.render_prepared(project, tmp_path/'out.mp4', **args) is False
+    assert stages and 'سرور' in stages[-1][1]
+    # a lost response (a Pod may exist) is never turned into a local render, and a fixed 'cloud only' override still fails
+    monkeypatch.setattr(service, 'provision', lambda *a, **k: (_ for _ in ()).throw(ProviderError('provisioning_uncertain_reconciliation_required')))
+    with pytest.raises(service.CloudRenderError):
+        service.render_prepared(project, tmp_path/'out.mp4', **args)
+    monkeypatch.setattr(service, 'provision', lambda *a, **k: (_ for _ in ()).throw(ProviderError('provisioning_rejected')))
+    with pytest.raises(service.CloudRenderError):
+        service.render_prepared(project, tmp_path/'out.mp4', **{**args, 'config': config.model_copy(update={'override': 'runpod_cpu'})})

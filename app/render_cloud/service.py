@@ -18,7 +18,7 @@ from .mailbox import Snapshot
 from .parity import probe
 from .policy import Benchmark, choose
 from .prepare import freeze
-from .provider import RunPod, reconcile
+from .provider import ProviderError, RunPod, reconcile
 from .settings import CloudSettings, object_store
 
 
@@ -419,6 +419,22 @@ def _render_prepared(project: Path, output: Path, *, user, project_id, engine,
                 if on_stage:
                     try:
                         on_stage('cloud budget reached', 'سقف مصرف رندر ابری رسیده است؛ این ویدیو روی سرور رندر می‌شود')
+                    except Exception:
+                        pass
+                return False
+            if (isinstance(failure, ProviderError) and str(failure) == 'provisioning_rejected'
+                    and config.enable_local_fallback and config.override == 'auto'):
+                # The provider refused to create the Pod (HTTP 400/402/404: no capacity or no such machine in that data center): nothing exists in the cloud and nothing
+                # was billed, so the video is rendered on the server instead of failing, and that data center rests before the next job picks it.
+                log.warning('cloud render %s: the provider refused the Pod (%s); rendering on the server', spec.job_id, chosen_dc or 'any data center')
+                if chosen_dc:
+                    try:
+                        ledger.dc_mark_bad(chosen_dc, config.data_center_cooldown_seconds)
+                    except Exception:
+                        log.debug('data center not marked', exc_info=True)
+                if on_stage:
+                    try:
+                        on_stage('cloud unavailable', 'سرور رندر ابری الان ساخته نشد (ظرفیت یا محدودیت دیتاسنتر)؛ این ویدیو روی سرور رندر می‌شود')
                     except Exception:
                         pass
                 return False
