@@ -28,7 +28,8 @@ PART_URL_TTL = 3600
 
 
 async def _owner(request: Request, conversation_id: str) -> tuple[str, Path]:
-    if not settings.STUDIO_DIRECT_R2_UPLOAD:
+    if not settings.STUDIO_DIRECT_R2_UPLOAD or (Path(settings.JOBS_DIR) / "direct_r2_off").exists():
+        # The page treats 404 as "use the server's own upload": delete job_data/direct_r2_off to send big videos straight to R2 again.
         raise HTTPException(404, "Direct upload is unavailable")
     owner = str(request.state.user.id)
     try:
