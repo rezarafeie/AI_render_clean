@@ -60,6 +60,13 @@ def provision(spec, *, ledger, provider: RunPod, flags: Flags, admin: bool,
     except Exception:
         ledger.finish(spec.job_id, spec.user_id, 'failed', 'bootstrap_failed')
         raise RuntimeError('Worker bootstrap preparation failed') from None
+    # Staging the inputs can take minutes (through the upload relay: storage/relay.py) while the claim lasts 90 s: the same owner renews it here.
+    # Should another coordinator have taken the job meanwhile, the renewal is refused and no Pod is created.
+    try:
+        ledger.claim(spec.job_id, spec.user_id, owner)
+    except Conflict:
+        ledger.finish(spec.job_id, spec.user_id, 'failed', 'lease_lost_during_staging')
+        raise ProviderError('lease_lost_during_staging') from None
     ledger.begin_create(spec.job_id, spec.user_id, owner, name, image, token)
     try:
         pod = provider.create(name=name, image=image,
