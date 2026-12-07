@@ -102,8 +102,12 @@ def archive_file(path: Path, owner: str, *, apply: bool) -> tuple[str, int]:
             raise
         remote = -1
     if remote != first.st_size:
-        store.client.upload_file(str(path), store.bucket, key, ExtraArgs={"ContentType": media_archive.VIDEO_TYPES[path.suffix.lower()]},
-                                 Config=TransferConfig(multipart_threshold=64 * 1024 ** 2, multipart_chunksize=64 * 1024 ** 2, max_concurrency=2))
+        from app.render_cloud import relay
+        if relay.host():                             # the server cannot upload more than ~24 KB to Cloudflare directly (render_cloud/relay.py)
+            relay.put_file(store.client, store.bucket, key, path, content_type=media_archive.VIDEO_TYPES[path.suffix.lower()])
+        else:
+            store.client.upload_file(str(path), store.bucket, key, ExtraArgs={"ContentType": media_archive.VIDEO_TYPES[path.suffix.lower()]},
+                                     Config=TransferConfig(multipart_threshold=64 * 1024 ** 2, multipart_chunksize=64 * 1024 ** 2, max_concurrency=2))
         remote = store.client.head_object(Bucket=store.bucket, Key=key)["ContentLength"]
     if remote != first.st_size:
         return "verify-failed", 0

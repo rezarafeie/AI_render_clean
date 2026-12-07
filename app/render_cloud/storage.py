@@ -45,9 +45,13 @@ class ObjectStore:
                     raise RuntimeError('Storage metadata unavailable') from None
                 info = None
             if info is None:
-                with (root / asset.path).open('rb') as source:
-                    self.client.upload_fileobj(source, self.bucket, key,
-                                               ExtraArgs={'Metadata': {'sha256': asset.sha256}})
+                from . import relay
+                if relay.host():                     # the server cannot upload more than ~24 KB to Cloudflare directly (relay.py)
+                    relay.put_file(self.client, self.bucket, key, root / asset.path, metadata={'sha256': asset.sha256})
+                else:
+                    with (root / asset.path).open('rb') as source:
+                        self.client.upload_fileobj(source, self.bucket, key,
+                                                   ExtraArgs={'Metadata': {'sha256': asset.sha256}})
             elif info.get('ContentLength') != asset.size or info.get('Metadata', {}).get('sha256') != asset.sha256:
                 raise ValueError('Stored content-addressed object mismatch')
             downloads[asset.path] = self.signed('get_object', key)
@@ -56,8 +60,12 @@ class ObjectStore:
                 'output_key': output_key}
 
     def write_json(self, key, value):
-        self.client.put_object(Bucket=self.bucket, Key=key,
-                               Body=json.dumps(value).encode(), ContentType='application/json')
+        from . import relay
+        body = json.dumps(value).encode()
+        if relay.host():                             # a job's bootstrap envelope (every asset's signed link) is often larger than the direct path takes
+            relay.put_bytes(self.client, self.bucket, key, body, content_type='application/json')
+            return
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType='application/json')
 
     def read_json(self, key, *, limit=16384):
         try:
