@@ -974,3 +974,34 @@ def test_a_refused_pod_falls_back_to_the_server_and_rests_the_data_center(tmp_pa
     monkeypatch.setattr(service, 'provision', lambda *a, **k: (_ for _ in ()).throw(ProviderError('provisioning_rejected')))
     with pytest.raises(service.CloudRenderError):
         service.render_prepared(project, tmp_path/'out.mp4', **{**args, 'config': config.model_copy(update={'override': 'runpod_cpu'})})
+
+
+def test_a_pod_that_could_not_be_made_rests_its_data_center_so_the_retry_goes_elsewhere(tmp_path, monkeypatch):
+    """RunPod made no Pod in one data center (400/5xx: no free machine there): the job fails without a server render, and that data center rests."""
+    import json
+    from app.render_cloud import service
+    from app.render_cloud.ledger import Ledger
+    from app.render_cloud.provider import ProviderError
+    from app.render_cloud.settings import CloudSettings
+    class Provider:
+        def close(self): pass
+        def list(self): return []
+    monkeypatch.setattr(service, 'object_store', lambda cfg: object())
+    monkeypatch.setattr(service.RunPod, 'from_settings', lambda config: Provider())
+    project = tmp_path/'project'; project.mkdir(); (project/'index.html').write_bytes(b'page')
+    profiles = tmp_path/'benchmarks.json'
+    profiles.write_text(json.dumps([{'engine':'hyperframes_page','backend':'runpod_cpu','width':160,'height':90,'fps':30,'max_duration':30,'end_to_end_seconds':10,
+                                    'estimated_usd':.01,'parity_verified':True,'image_digest':IMAGE,'hourly_usd':.1,'hardware_id':'cpu','min_memory_gb':8}]))
+    config = CloudSettings(enable_cloud_render=True, enable_runpod_cpu=True, sandbox_verified=True, network_namespace_verified=True, admin_user_ids='user', image=IMAGE,
+                           cpu_ids='cpu', max_wall_seconds=60, ledger=tmp_path/'ledger.db', benchmarks=profiles, runpod_api_key='fake-key',
+                           data_centers='EU-AA-1,EU-BB-1', enable_local_fallback=False)
+    args = dict(user='user', project_id='project', engine='hyperframes_page', duration=1, width=160, height=90, config=config)
+    placed = []
+    def fail(spec, **kw):
+        placed.append(kw['data_centers'][0])
+        raise ProviderError('provisioning_uncertain_reconciliation_required')
+    monkeypatch.setattr(service, 'provision', fail)
+    with pytest.raises(service.CloudRenderError):
+        service.render_prepared(project, tmp_path/'out.mp4', **args)
+    rest = Ledger(tmp_path/'ledger.db').dc_order(['EU-AA-1', 'EU-BB-1'])
+    assert placed and placed[0] not in rest and rest                                                 # the next Pod goes to the other one

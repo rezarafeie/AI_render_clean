@@ -471,6 +471,13 @@ def _render_prepared(project: Path, output: Path, *, user, project_id, engine,
                     _STATE.timed_out = True
                     return False
             ledger.finish(spec.job_id, spec.user_id, 'failed', 'cloud_execution_failed')
+            if chosen_dc and isinstance(failure, ProviderError) and str(failure).startswith('provisioning_'):
+                # The Pod was not made there (no free machine of this kind at that moment: RunPod answers 400 or 5xx, seen 2026-12-07 on EU-CZ-1
+                # while EU-RO-1 and EUR-IS-1 made the same Pod). That data center rests, so the retry (cloud_retry) is placed elsewhere.
+                try:
+                    ledger.dc_mark_bad(chosen_dc, config.data_center_cooldown_seconds)
+                except Exception:
+                    log.debug('data center not marked', exc_info=True)
             if isinstance(failure, (CloudRenderError, ValueError)):       # our own checks, never a provider response with a URL in it
                 log.warning('cloud render %s failed: %s', spec.job_id, str(failure)[:200])
             reason = getattr(failure, 'reason', '')
