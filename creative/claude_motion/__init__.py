@@ -331,11 +331,15 @@ def choose_font(request: str, chosen: str) -> str:
     from creative import font_catalog
     named = ""
     lowered = request.lower()
-    for font in font_catalog.load():
-        names = {str(font.get("id", "")).lower(), str(font.get("label", "")).lower(), str(font.get("family", "")).lower()}
-        if any(n and n in lowered for n in names) and _font_files(font["id"]):
-            named = font["id"]
-            break
+    # A font counts as named only when the request talks about fonts AND the name stands as a whole word. The old plain substring test took the Persian label of Ray
+    # («ری») out of ordinary words, so a film that asked for nothing got Ray instead of Doran (film f7bf47b7, 2026-12-06).
+    if re.search(r"فونت|قلم|خط\b|font|typeface", lowered):
+        word = "[\\w\u0600-\u06FF]"
+        for font in font_catalog.load():
+            names = {str(font.get("id", "")).lower(), str(font.get("label", "")).lower(), str(font.get("family", "")).lower()}
+            if any(n and re.search((rf"(?<!{word}){re.escape(n)}(?!{word})" if len(n) >= 3 else rf"(?:فونت|font)\s+{re.escape(n)}(?!{word})"), lowered) for n in names) and _font_files(font["id"]):
+                named = font["id"]
+                break
     for candidate in (named, PREFERRED_FONT, chosen):
         if candidate and _font_files(candidate) and _usable_for_text(candidate):
             return candidate
