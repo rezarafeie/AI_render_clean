@@ -4,11 +4,12 @@ From the server's network, an upload to Cloudflare (R2 included) stalls after ~2
 finish), while uploads to Vercel run at ~1 MB/s. `editorgpt-r2-relay` on Vercel is a single rewrite to the account's R2 endpoint with no keys:
 the server signs the request for R2 as before (a presigned URL) and only sends it to the relay's host, which forwards path and query unchanged.
 
-R2_UPLOAD_RELAY: the relay host (default editorgpt-r2-relay.vercel.app); "off" sends uploads straight to R2 again. Reads (GET/HEAD) and small
-control calls (create/complete a multipart upload) still go to R2 directly: only request bodies are affected.
+R2_UPLOAD_RELAY: the relay host (default editorgpt-r2-relay.vercel.app); "off" sends traffic straight to R2 again. Uploads and the download of a finished
+video (ranged GETs, `get_to_file`) go through it; small control calls (HEAD, create/complete a multipart upload) still go to R2 directly.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import time
@@ -95,3 +96,42 @@ def put_file(client, bucket: str, key: str, path, *, content_type: str | None = 
         except Exception:
             pass
         raise
+
+
+def get_to_file(client, bucket: str, key: str, path, *, max_bytes: int, should_cancel=None, step: int = 8 * 1024**2) -> dict:
+    """Download one object in ranges (each retried) through the relay, verifying its size; returns {'sha256', 'size', 'object_key'}.
+    The server's direct downloads from R2 drop mid-transfer (measured 2026-12-08: a 26 MB file reads in 2 s through the relay and often never finishes directly)."""
+    path = Path(path)
+    total = int(client.head_object(Bucket=bucket, Key=key)["ContentLength"])
+    if not 0 < total <= max_bytes:
+        raise ValueError("Output exceeds allowance")
+    url = _via_relay(client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=URL_TTL))
+    digest, got = hashlib.sha256(), 0
+    try:
+        with path.open("xb") as output:
+            while got < total:
+                if should_cancel and should_cancel():
+                    raise InterruptedError("Output delivery cancelled")
+                end = min(got + step, total) - 1
+                last: Exception | None = None
+                for attempt in range(5):
+                    try:
+                        response = httpx.get(url, headers={"Range": f"bytes={got}-{end}"}, timeout=httpx.Timeout(180, connect=20))
+                        if response.status_code == 206 and len(response.content) == end - got + 1:
+                            break
+                        last = RuntimeError(f"relay download refused: HTTP {response.status_code}")
+                    except httpx.HTTPError as error:
+                        last = error
+                    time.sleep(2 * (attempt + 1))
+                else:
+                    raise last if last else RuntimeError("relay download failed")
+                digest.update(response.content)
+                output.write(response.content)
+                got += len(response.content)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    if got != total:
+        path.unlink(missing_ok=True)
+        raise ValueError("Incomplete output download")
+    return {"sha256": digest.hexdigest(), "size": got, "object_key": key}

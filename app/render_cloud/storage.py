@@ -104,6 +104,9 @@ class ObjectStore:
         Download through the VPS is currently unavoidable for existing local-file
         output consumers. A future object-native delivery path can omit this step.
         """
+        from . import relay
+        if relay.host():                             # the server's direct downloads from R2 drop mid-transfer (relay.py)
+            return relay.get_to_file(self.client, self.bucket, key, path, max_bytes=max_bytes, should_cancel=should_cancel)
         result = self.client.get_object(Bucket=self.bucket, Key=key)
         body, total, digest = result['Body'], 0, hashlib.sha256()
         try:
