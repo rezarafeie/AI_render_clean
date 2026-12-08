@@ -28,6 +28,39 @@ def _store():
     return object_store(CloudSettings())
 
 
+RELAY_STEP = 4 * 1024**2
+
+
+def _relay_chunks(key: str, start: int, end: int):
+    """Yield bytes start..end of an archived object through the Vercel relay: the server's direct reads from R2 drop mid-transfer,
+    while ranged reads through the relay are fast; every range is retried and its length verified before it is passed on."""
+    import time
+
+    import httpx
+
+    from app.render_cloud import relay
+
+    store = _store()
+    url = relay._via_relay(store.client.generate_presigned_url("get_object", Params={"Bucket": store.bucket, "Key": key}, ExpiresIn=3600))
+    position = start
+    while position <= end:
+        last = min(position + RELAY_STEP, end + 1) - 1
+        error: Exception | None = None
+        for attempt in range(5):
+            try:
+                response = httpx.get(url, headers={"Range": f"bytes={position}-{last}"}, timeout=httpx.Timeout(120, connect=20))
+                if response.status_code == 206 and len(response.content) == last - position + 1:
+                    break
+                error = RuntimeError(f"relay read refused: HTTP {response.status_code}")
+            except httpx.HTTPError as caught:
+                error = caught
+            time.sleep(1 + attempt)
+        else:
+            raise error or RuntimeError("relay read failed")
+        yield response.content
+        position = last + 1
+
+
 def receipt(path: Path, owner: str) -> dict | None:
     """A trusted migration receipt, scoped to the owner and original media path."""
     if not owner or path.suffix.lower() not in VIDEO_TYPES:
@@ -83,17 +116,16 @@ def serve(request: Request, path: Path, owner: str, *, filename: str | None = No
     if record is None:
         raise HTTPException(404, "Media not found")
     size = record["size"]
-    params = {"Bucket": _store().bucket, "Key": record["key"]}
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, no-store"}
     status = 200
+    first, last = 0, size - 1
     requested = _range(request.headers.get("range", ""), size)
     if requested:
-        start, end = requested
-        params["Range"] = f"bytes={start}-{end}"
-        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        size = end - start + 1
+        first, last = requested
+        headers["Content-Range"] = f"bytes {first}-{last}/{size}"
         status = 206
-    headers["Content-Length"] = str(size)
+    length = last - first + 1
+    headers["Content-Length"] = str(length)
     name = inline_name or filename
     if name:
         from urllib.parse import quote
@@ -103,8 +135,17 @@ def serve(request: Request, path: Path, owner: str, *, filename: str | None = No
     content_type = media_type or VIDEO_TYPES[path.suffix.lower()]
     if request.method == "HEAD":
         return Response(status_code=status, media_type=content_type, headers=headers)
+
+    from app.render_cloud import relay
+
+    if relay.host():
+        return StreamingResponse(_relay_chunks(record["key"], first, last), status_code=status, media_type=content_type, headers=headers)
+
     from botocore.exceptions import BotoCoreError, ClientError
 
+    params = {"Bucket": _store().bucket, "Key": record["key"]}
+    if requested:
+        params["Range"] = f"bytes={first}-{last}"
     try:
         result = _store().client.get_object(**params)
     except (BotoCoreError, ClientError) as error:
@@ -112,7 +153,7 @@ def serve(request: Request, path: Path, owner: str, *, filename: str | None = No
             return local_response()
         raise HTTPException(503, "Archived media is temporarily unavailable") from error
     body = result["Body"]
-    if result["ContentLength"] != size or (requested and result.get("ContentRange") != headers["Content-Range"]):
+    if result["ContentLength"] != length or (requested and result.get("ContentRange") != headers["Content-Range"]):
         body.close()
         if local:
             return local_response()
@@ -164,7 +205,6 @@ def materialize(path: Path, owner: str) -> Path:
     import hashlib
     import os
     import shutil
-    import tempfile
 
     with path.with_name(path.name + ".r2.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -173,28 +213,43 @@ def materialize(path: Path, owner: str) -> Path:
         if shutil.disk_usage(path.parent).free < archived["size"] + 1024**3:
             raise OSError("Insufficient workspace to restore archived media")
         store = _store()
-        response = store.client.get_object(Bucket=store.bucket, Key=archived["key"])
-        body = response["Body"]
-        temporary = None
+        from app.render_cloud import relay
+
+        temporary = path.with_name(f".media-restore-{os.getpid()}-{path.name}")
         try:
-            digest = hashlib.sha256()
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".media-restore-", delete=False) as target:
-                temporary = Path(target.name)
-                total = 0
-                for chunk in body.iter_chunks(chunk_size=1024**2):
-                    total += len(chunk)
-                    if total > archived["size"]:
-                        raise OSError("Archived file exceeded its verified size")
-                    digest.update(chunk)
-                    target.write(chunk)
-                target.flush()
-                os.fsync(target.fileno())
-            if total != archived["size"] or digest.hexdigest() != archived["sha256"]:
-                raise OSError("Archived file failed checksum verification")
+            temporary.unlink(missing_ok=True)
+            if relay.host():
+                outcome = None
+                for attempt in range(3):
+                    try:
+                        outcome = relay.get_to_file(store.client, store.bucket, archived["key"], temporary, max_bytes=archived["size"])
+                        break
+                    except Exception as error:
+                        if attempt == 2:
+                            raise OSError("Archived media could not be restored") from error
+                if outcome["size"] != archived["size"] or outcome["sha256"] != archived["sha256"]:
+                    raise OSError("Archived file failed checksum verification")
+            else:
+                response = store.client.get_object(Bucket=store.bucket, Key=archived["key"])
+                body = response["Body"]
+                try:
+                    digest = hashlib.sha256()
+                    total = 0
+                    with temporary.open("xb") as target:
+                        for chunk in body.iter_chunks(chunk_size=1024**2):
+                            total += len(chunk)
+                            if total > archived["size"]:
+                                raise OSError("Archived file exceeded its verified size")
+                            digest.update(chunk)
+                            target.write(chunk)
+                        target.flush()
+                        os.fsync(target.fileno())
+                finally:
+                    body.close()
+                if total != archived["size"] or digest.hexdigest() != archived["sha256"]:
+                    raise OSError("Archived file failed checksum verification")
             os.utime(temporary, ns=(archived["mtime_ns"], archived["mtime_ns"]))
             temporary.replace(path)
         finally:
-            body.close()
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
     return path
