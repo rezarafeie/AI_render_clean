@@ -48,3 +48,16 @@ def test_only_a_marked_conversation_is_sent_to_the_test_provider(tmp_path, monke
         assert cm._test_providers() is None                                                   # no registry: nothing changes
     finally:
         conversation_context.reset(token)
+
+
+def test_every_chat_call_of_a_marked_conversation_is_limited_to_the_test_provider(tmp_path, monkeypatch):
+    from app.config import settings
+    from brain import lm_gateway as gw
+    monkeypatch.setattr(settings, "JOBS_DIR", str(tmp_path))
+    (tmp_path / "model_tests.json").write_text(json.dumps({"under-test": "openrouter"}))
+    for conversation, expected in (("under-test", ["openrouter"]), ("other-chat", None), (None, None)):
+        token = gw.conversation_context.set(conversation)
+        try:
+            assert gw.model_test_providers() == expected
+        finally:
+            gw.conversation_context.reset(token)

@@ -24,6 +24,24 @@ log = logging.getLogger(__name__)
 call_policy = contextvars.ContextVar("lm_call_policy", default=None)
 
 
+def model_test_providers() -> list[str] | None:
+    """A conversation an administrator marked as a model test (job_data/model_tests.json: {"<conversation id>": "<direct provider id>"}) has EVERY chat model call
+    answered only by that provider (its intent check, its replies, the film's planning, code and review); everything else, other chats included, is untouched.
+    Media, speech and search do not go through this path."""
+    try:
+        import json as _json, re as _re
+        from pathlib import Path as _Path
+        conversation = conversation_context.get()
+        if not conversation:
+            return None
+        from app.config import settings
+        tests = _json.loads((_Path(settings.JOBS_DIR) / "model_tests.json").read_text())
+        provider = tests.get(str(conversation)) if isinstance(tests, dict) else None
+        return [provider] if isinstance(provider, str) and _re.fullmatch(r"[a-z]{2,20}", provider) else None
+    except (OSError, ValueError, ImportError):
+        return None
+
+
 def _with_policy(cfg):
     policy = call_policy.get()
     if not policy or not cfg:
@@ -384,7 +402,7 @@ def _direct_fallback(route, endpoint, messages, cfg, candidates, tokens, extra, 
         policy = call_policy.get() or {}
         found = lm_direct.try_fallback(messages, candidates=list(candidates), tokens=min(tokens or cfg["max_tokens"], cfg["max_tokens"]),
                                        temperature=cfg["temperature"], timeout=cfg["timeout"], extra=extra, attempts=attempts, validate=validate,
-                                       only=policy.get("providers"), cap=None if policy.get("timeout") else 120)
+                                       only=model_test_providers() or policy.get("providers"), cap=None if policy.get("timeout") else 120)
     except Exception:
         log.exception("direct fallback crashed")
         return None
@@ -408,7 +426,7 @@ def _complete_direct(route, endpoint, messages, cfg, candidates, tokens, extra, 
             policy = call_policy.get() or {}
             found = lm_direct.try_fallback(messages, candidates=list(candidates), tokens=limit, temperature=cfg["temperature"],
                                            timeout=cfg["timeout"], extra=extra, attempts=attempts, validate=validate,
-                                           only=policy.get("providers"), cap=None if policy.get("timeout") else 120)
+                                           only=model_test_providers() or policy.get("providers"), cap=None if policy.get("timeout") else 120)
             if not found:
                 last = next((a for a in reversed(attempts) if a.get("error")), {})
                 raise GatewayError("Direct mode: no provider answered" + (f" ({last.get('model')}: {str(last.get('error'))[:160]})" if last else " (none has a key)"), 502)
