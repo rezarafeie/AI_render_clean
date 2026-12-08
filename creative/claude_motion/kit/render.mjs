@@ -8,12 +8,16 @@ const [mode, ...rest] = process.argv.slice(2);
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE || undefined;
 try {
   const serveUrl = await bundle({entryPoint: path.resolve('src/index.ts'), publicDir: path.resolve('public'), onProgress: () => {}});
-  const composition = await selectComposition({serveUrl, id: 'Main', browserExecutable});
+  const probe = mode === 'stills';
+  const composition = await selectComposition({serveUrl, id: 'Main', browserExecutable, inputProps: {probe}});
   if (mode === 'stills') {
     fs.mkdirSync('stills', {recursive: true});
     for (const t of rest.map(Number)) {
       const frame = Math.min(composition.durationInFrames - 1, Math.max(0, Math.round(t * composition.fps)));
-      await renderStill({serveUrl, composition, frame, output: `stills/s_${t}.jpg`, imageFormat: 'jpeg', jpegQuality: 85, scale: 0.5, browserExecutable});
+      let layout = null;
+      await renderStill({serveUrl, composition, frame, output: `stills/s_${t}.jpg`, imageFormat: 'jpeg', jpegQuality: 85, scale: 0.5, browserExecutable, inputProps: {probe: true},
+        onBrowserLog: (log) => { if (log.text.startsWith('LAYOUT ')) { try { layout = JSON.parse(log.text.slice(7)); } catch {} } }});
+      if (layout) fs.writeFileSync(`stills/layout_${t}.json`, JSON.stringify(layout));
       console.log('STILL', t);
     }
   } else {

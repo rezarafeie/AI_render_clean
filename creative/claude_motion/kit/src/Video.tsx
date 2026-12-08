@@ -1,5 +1,5 @@
 import React from 'react';
-import {AbsoluteFill, Sequence, staticFile, useCurrentFrame, useVideoConfig, interpolate, continueRender, delayRender} from 'remotion';
+import {AbsoluteFill, Sequence, staticFile, useCurrentFrame, useVideoConfig, interpolate, continueRender, delayRender, getInputProps} from 'remotion';
 import timing from './timing.json';
 import {THEME} from './theme';
 import {SceneCtx, clamp} from './lib';
@@ -43,6 +43,48 @@ const SceneWrap: React.FC<{dur: number; children: React.ReactNode; last: boolean
 	);
 };
 
+
+/* Layout probe (stills only: render.mjs passes {probe: true}). Prints the on-screen box of every visible text so the engine can find text on text, text outside the frame
+   and tiny text by measurement instead of by eye. One line: LAYOUT {"frame": n, "items": [...]}. */
+const LayoutProbe: React.FC = () => {
+	const frame = useCurrentFrame();
+	const [h] = React.useState(() => delayRender('probe'));
+	React.useEffect(() => {
+		const raf = requestAnimationFrame(() => requestAnimationFrame(() => {
+			try {
+				const items: any[] = [];
+				const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+				let node: Node | null;
+				let id = 0;
+				while ((node = walker.nextNode())) {
+					const text = (node.textContent || '').trim();
+					const el = node.parentElement;
+					if (!text || !el || el.closest('style,script')) continue;
+					let opacity = 1;
+					for (let e: HTMLElement | null = el; e; e = e.parentElement) opacity *= parseFloat(getComputedStyle(e).opacity || '1');
+					const range = document.createRange();
+					range.selectNodeContents(node);
+					const r = range.getBoundingClientRect();
+					if (r.width < 2 || r.height < 2 || opacity < 0.5) continue;
+					// how much of the text is painted over by something that is not part of it (a drawing in front of a headline)
+					let covered = 0;
+					const probes = [[0.15, 0.3], [0.5, 0.3], [0.85, 0.3], [0.15, 0.7], [0.5, 0.7], [0.85, 0.7]];
+					for (const [fx, fy] of probes) {
+						const top = document.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy);
+						if (top && !el.contains(top) && !top.contains(el)) covered += 1;
+					}
+					items.push({id: id++, text: text.slice(0, 40), x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
+						size: parseFloat(getComputedStyle(el).fontSize), covered: covered / probes.length});
+				}
+				console.log('LAYOUT ' + JSON.stringify({frame, items}));
+			} catch (e) { console.log('LAYOUT_ERROR ' + String(e)); }
+			continueRender(h);
+		}));
+		return () => cancelAnimationFrame(raf);
+	}, [frame]);
+	return null;
+};
+
 export const Main: React.FC = () => {
 	const {fps} = useVideoConfig();
 	const [h] = React.useState(() => delayRender('fonts'));
@@ -57,6 +99,7 @@ export const Main: React.FC = () => {
 		<AbsoluteFill style={{background: THEME.background}}>
 			<style>{fontCss}</style>
 			<Backdrop />
+			{(getInputProps() as any).probe ? <LayoutProbe /> : null}
 			{scenes.map((s, i) => {
 				const Comp = SCENES[i];
 				if (!Comp) return null;
