@@ -48,10 +48,6 @@ PROVIDERS: dict[str, dict[str, Any]] = {
                   "group": None, "agent_only": True},
     # The account's own ElevenLabs voices (My Voices), through the studio's Vercel relay (ELEVENLABS_PROXY_URL). Speech only: a route lists its models as `elevenlabs:<model>`.
     "elevenlabs": {"title": "ElevenLabs (via Vercel relay)", "base_url": "https://api.elevenlabs.io", "model": "eleven_v4", "format": "elevenlabs", "group": None, "speech_only": True},
-    # OpenRouter for model tests: it answers ONLY a call that names it (a film whose conversation an administrator marked as a model test,
-    # creative/claude_motion `_test_providers`); it is never anyone's fallback.
-    "openrouter": {"title": "OpenRouter (model tests only)", "base_url": "https://openrouter.ai/api/v1", "model": "nvidia/nemotron-3.5-super-vl:free",
-                   "format": "openai", "group": None, "explicit_only": True},
 }
 FORMATS = ("openai", "gemini", "elevenlabs")
 
@@ -420,17 +416,15 @@ def _note_failure(provider: dict, exc: "DirectError") -> None:
         _REJECTED[provider["id"]] = time.monotonic() + 120          # no credit left on this key: do not retry it on every call
 
 
-def usable(providers: list[dict] | None = None, *, google_first: bool = False, kind: str = "chat", include_explicit: bool = False) -> list[dict]:
-    """Providers that are on, have a key and are not resting after a failure. A speech-only provider (ElevenLabs) is offered only to speech requests;
-    an explicit-only provider (OpenRouter for model tests) only when the caller names it."""
+def usable(providers: list[dict] | None = None, *, google_first: bool = False, kind: str = "chat") -> list[dict]:
+    """Providers that are on, have a key and are not resting after a failure. A speech-only provider (ElevenLabs) is offered only to speech requests."""
     cfg = config()
     if not cfg["enabled"]:
         return []
     now = time.monotonic()
     found = [p for p in (providers or cfg["providers"]) if p["enabled"] and key_for(p["id"]) and _REJECTED.get(p["id"], 0) <= now
              and (kind == "speech" or not PROVIDERS[p["id"]].get("speech_only"))
-             and (kind == "agent" or not PROVIDERS[p["id"]].get("agent_only"))
-             and (include_explicit or not PROVIDERS[p["id"]].get("explicit_only"))]
+             and (kind == "agent" or not PROVIDERS[p["id"]].get("agent_only"))]
     if google_first:
         # Gemini/Google models are asked of Google itself before any reseller.
         found.sort(key=lambda p: 0 if p["id"] == "gemini" else 1)
@@ -525,8 +519,7 @@ def media_request(endpoint: str, candidates: list[str], body: dict, *, timeout: 
 def try_fallback(messages: list[dict], *, candidates: list[str], tokens: int, temperature, timeout: float, extra,
                  attempts: list[dict], validate=None, only: list[str] | None = None, cap: float | None = 120) -> tuple[dict, str, str] | None:
     """Walk enabled providers with keys, in order. Returns (response, provider_id, model) or None. Appends to `attempts`."""
-    for provider in usable(google_first=any(str(c).startswith("google:") for c in candidates[:1]),
-                           include_explicit=any(PROVIDERS.get(pid, {}).get("explicit_only") for pid in (only or ()))):
+    for provider in usable(google_first=any(str(c).startswith("google:") for c in candidates[:1])):
         if only and provider["id"] not in only:
             continue                                   # the caller allows only these providers (no weaker model answers in their place)
         model = model_for(provider, candidates)

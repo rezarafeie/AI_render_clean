@@ -201,27 +201,11 @@ def step(stage: str, message: str):
         yield
 
 
-def _test_providers() -> list[str] | None:
-    """A conversation an administrator marked as a model test (job_data/model_tests.json: {"<conversation id>": "<direct provider id>"}) has its
-    film written ONLY by that provider; every other film is untouched."""
-    try:
-        from app.config import settings
-        from brain.lm_gateway import conversation_context
-        conversation = conversation_context.get()
-        if not conversation:
-            return None
-        tests = json.loads((Path(settings.JOBS_DIR) / "model_tests.json").read_text())
-        provider = tests.get(str(conversation)) if isinstance(tests, dict) else None
-        return [provider] if isinstance(provider, str) and re.fullmatch(r"[a-z]{2,20}", provider) else None
-    except (OSError, ValueError, ImportError):
-        return None
-
-
 @contextmanager
 def _long_call(seconds: float = 900, tokens: int = 32000, effort: str | None = None):
     """A whole film is one long generation: give the call its time, and let ONLY the strong provider answer it (a weaker fallback writes broken films)."""
     from brain.lm_gateway import call_policy
-    providers = _test_providers() or [p.strip() for p in os.environ.get("CLAUDE_MOTION_PROVIDERS", "jarvis").split(",") if p.strip()]
+    providers = [p.strip() for p in os.environ.get("CLAUDE_MOTION_PROVIDERS", "jarvis").split(",") if p.strip()]
     token = call_policy.set({"timeout": seconds, "max_tokens": tokens, "providers": providers, "stream": True, **({"reasoning_effort": effort} if effort else {})})
     try:
         yield
