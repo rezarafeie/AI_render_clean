@@ -136,6 +136,17 @@ def serve(request: Request, path: Path, owner: str, *, filename: str | None = No
     if request.method == "HEAD":
         return Response(status_code=status, media_type=content_type, headers=headers)
 
+    if "authorization" not in request.headers:
+        # A browser navigation (video element, download link): send it straight to R2 with a short-lived signed link, so the bytes never pass
+        # through this server. (A fetch() with an Authorization header cannot follow that redirect without bucket CORS, so it is streamed below.)
+        from fastapi.responses import RedirectResponse
+
+        signed = {"Bucket": _store().bucket, "Key": record["key"], "ResponseContentType": content_type}
+        if name:
+            signed["ResponseContentDisposition"] = headers["Content-Disposition"]
+        url = _store().client.generate_presigned_url("get_object", Params=signed, ExpiresIn=3600)
+        return RedirectResponse(url, status_code=302, headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
+
     from app.render_cloud import relay
 
     if relay.host():
