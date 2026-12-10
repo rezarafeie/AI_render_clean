@@ -29,6 +29,7 @@ configure_structured_logging()
 
 from . import auth, jobs as jobstore
 from .auth_routes import router as auth_router
+from .authx_routes import router as authx_router
 from .database import DB_AVAILABLE, close_db, engine, init_db
 from .config import settings
 from .routers import cloud, ai, content, denoise, effects, fonts, jobs, localize, music, plans, premiere, qc, render, studio, style, talking_reel
@@ -191,6 +192,7 @@ async def http_error(request: Request, exc: StarletteHTTPException):
 
 
 app.include_router(auth_router)
+app.include_router(authx_router)
 app.include_router(health_router)
 app.include_router(ai.router)
 app.include_router(jobs.router)

@@ -54,6 +54,13 @@ class UserModel(Base):
     refresh_tokens: Mapped[list[str]] = mapped_column(JSON, default=list)
     reset_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     reset_expires: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # Direct-style sign-in: a standard mobile number (unique), what has been proven by a code, the picture, and whether the
+    # password is one the person chose (accounts made with a code get a random one and sign in with codes until they set theirs).
+    phone: Mapped[Optional[str]] = mapped_column(String(20), unique=True, index=True, nullable=True)
+    phone_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    avatar: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    random_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class Job(Base):

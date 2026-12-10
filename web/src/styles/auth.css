@@ -21,3 +21,40 @@
 @media (pointer: coarse) {
   .auth-form .input { font-size: 16px; }
 }
+
+/* ---- Direct-style sign-in: one field, then password / sign-up / code. Every field and main button is 52px tall and full width. ---- */
+.dx { position: relative; display: grid; gap: 22px; width: min(100%, 380px); margin-inline: auto; padding: 24px 20px; color: var(--text); font-family: inherit; }
+.dx-head { display: grid; justify-items: center; gap: 8px; text-align: center; }
+.dx-logo { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 14px; background: var(--ink, #111); color: var(--on-ink, #fff); }
+.dx-head h1 { margin: 6px 0 0; font-size: 22px; font-weight: 800; letter-spacing: 0; }
+.dx-head p { margin: 0; font-size: 14px; color: var(--text-2); line-height: 1.8; }
+.dx-head p b { color: var(--text); font-weight: 700; unicode-bidi: isolate; }
+.dx-back { position: absolute; inset-block-start: 22px; inset-inline-start: 20px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: var(--text-2); }
+.dx-back:hover { background: var(--active); color: var(--text); }
+.dx-form { display: grid; gap: 12px; }
+.dx-input, .idf { height: 52px; width: 100%; box-sizing: border-box; border-radius: 14px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-size: 15px; }
+.dx-input { padding: 0 16px; }
+.dx-input::placeholder { color: var(--text-3); }
+.dx-input:focus, .idf:focus-within { outline: none; border-color: var(--text-2); }
+.idf { position: relative; display: flex; align-items: center; }
+.idf > .dx-input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; border-radius: inherit; }
+.idf > .dx-input:focus { outline: none; }
+.idf.is-phone { direction: ltr; }
+.idf-cc { position: relative; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 14px; margin-inline-end: 2px; border-inline-end: 1px solid var(--border); font-size: 14px; color: var(--text); }
+.idf-cc b { font-weight: 600; }
+.idf-cc select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
+.dx-pass { position: relative; }
+.dx-pass .dx-input { padding-left: 48px; }
+.dx-pass button { position: absolute; inset-block: 0; left: 6px; margin-block: auto; display: grid; place-items: center; width: 36px; height: 36px; color: var(--text-3); background: none; border: 0; }
+.dx-code { text-align: center; font-size: 24px; font-weight: 700; letter-spacing: 14px; height: 60px; padding-inline-start: 14px; }
+.dx-btn { height: 52px; width: 100%; border-radius: 14px; border: 0; background: var(--ink, #111); color: var(--on-ink, #fff); font: inherit; font-size: 15px; font-weight: 600; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.dx-btn:disabled { opacity: .38; cursor: default; }
+.dx-link { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--text-2); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.dx-link:hover:not(:disabled) { color: var(--text); }
+.dx-link:disabled { text-decoration: none; opacity: .7; cursor: default; }
+.dx-center { justify-self: center; margin-top: 4px; }
+.dx-fine { margin: 2px 0 0; text-align: center; font-size: 12.5px; color: var(--text-3); }
+.dx-msg { padding: 10px 14px; border-radius: 12px; font-size: 13px; line-height: 1.8; }
+.dx-msg[data-tone="error"] { background: rgba(220, 38, 38, .09); color: #dc2626; }
+.dx-msg[data-tone="ok"] { background: rgba(22, 163, 74, .1); color: #16a34a; }
+@media (pointer: coarse) { .dx-input, .idf > .dx-input { font-size: 16px; } }

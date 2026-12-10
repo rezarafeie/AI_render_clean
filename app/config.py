@@ -78,6 +78,11 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""            # sender address; the SMTP user when empty
+    # Sign-in codes by SMS (Kavenegar Verify Lookup). Without a key and a template Iranian numbers cannot receive codes.
+    KAVENEGAR_API_KEY: str = ""
+    KAVENEGAR_VERIFY_TEMPLATE: str = ""
+    OTP_HASH_SECRET: str = ""      # signs stored code hashes; the JWT secret when empty
     # Visual Composer v2: FFmpeg rough cut + deterministic HyperFrames motion.
     TALKING_HYPERFRAMES_ENABLED: bool = False
 

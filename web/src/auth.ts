@@ -59,9 +59,9 @@ function tokenExpiresWithin(seconds: number): boolean {
   }
 }
 
-export async function ensureFreshToken(): Promise<string | null> {
+export async function ensureFreshToken(force = false): Promise<string | null> {
   if (isLocalDevelopment) return null;
-  if (!tokenExpiresWithin(300)) return getToken();
+  if (!force && !tokenExpiresWithin(300)) return getToken();
   if (refreshPromise) return refreshPromise;
 
   refreshPromise = (async () => {

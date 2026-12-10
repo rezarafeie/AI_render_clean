@@ -11,6 +11,7 @@ import { TranscriptionSettings } from "./settings/Transcription";
 import { IntegrationsSettings } from "./settings/Integrations";
 import { currentLang, setLang } from "./i18n/lang";
 import { CreditsCard } from "./CreditsCard";
+import { ProfileSettings } from "./settings/Profile";
 import "./styles/settings-assistant.css";
 const VoiceCloneSettings = React.lazy(() => import("./settings/VoiceClone").then(module => ({ default: module.VoiceCloneSettings })));
 const CloudRenderSettings = React.lazy(() => import("./settings/CloudRender").then(module => ({ default: module.CloudRenderSettings })));
@@ -84,11 +85,17 @@ export default function Settings() {
                 <button aria-pressed={theme === "light"} onClick={() => setTheme("light")}><Icon name="sun" size={14}/> Light</button>
               </div></div></div>
           </section>
-          {authenticated ? <section className="set-section" aria-labelledby="set-account">
+          {authenticated && !isLocalDevelopment ? <>
+            <ProfileSettings/>
+            <section className="set-section" aria-labelledby="set-account">
+              <h2 id="set-account">Account</h2>
+              <div className="set-controls"><div className="set-control"><span><b>Session</b><small>Sign out of this device.</small></span>
+                <button className="btn btn-sm btn-secondary" onClick={() => void logout()}><Icon name="logout" size={15}/>Log out</button></div>
+                <CreditsCard/></div>
+            </section>
+          </> : authenticated ? <section className="set-section" aria-labelledby="set-account">
             <h2 id="set-account">Account</h2>
-            <div className="set-controls"><div className="set-control"><span><b data-no-translate>{user?.name || "Editor"}</b><small data-no-translate>{isLocalDevelopment ? "Local workspace" : user?.email}</small></span>
-              {!isLocalDevelopment ? <button className="btn btn-sm btn-secondary" onClick={() => void logout()}><Icon name="logout" size={15}/>Log out</button> : null}</div>
-              {!isLocalDevelopment ? <CreditsCard/> : null}</div>
+            <div className="set-controls"><div className="set-control"><span><b data-no-translate>{user?.name || "Editor"}</b><small>Local workspace</small></span></div></div>
           </section> : null}
           <InstallationSettings/>
         </> : null}

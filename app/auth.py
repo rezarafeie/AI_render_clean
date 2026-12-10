@@ -64,9 +64,18 @@ class User:
     reset_token: Optional[str] = None
     reset_expires: Optional[float] = None
     refresh_tokens: list[str] | None = None
+    phone: Optional[str] = None
+    phone_verified: bool = False
+    email_verified: bool = False
+    avatar: Optional[str] = None
+    random_password: bool = False
 
     def public_dict(self) -> dict:
-        return {"id": self.id, "email": self.email, "name": self.name}
+        d = {"id": self.id, "email": self.email, "name": self.name}
+        if self.phone or self.avatar or self.email_verified or self.random_password:
+            d.update(phone=self.phone, phoneVerified=self.phone_verified, emailVerified=self.email_verified,
+                     image=f"/api/auth/avatar/{self.id}/{self.avatar}" if self.avatar else None, password=not self.random_password)
+        return d
 
 
 def _load_users() -> dict[str, dict]:
@@ -283,6 +292,8 @@ def _db_user(row: UserModel) -> User:
         password_hash=row.password_hash, created_at=float(row.created_at),
         is_active=row.is_active, reset_token=row.reset_token,
         reset_expires=row.reset_expires, refresh_tokens=row.refresh_tokens,
+        phone=row.phone, phone_verified=bool(row.phone_verified), email_verified=bool(row.email_verified),
+        avatar=row.avatar, random_password=bool(row.random_password),
     )
 
 

@@ -180,11 +180,6 @@ async def reset_password(body: ResetPasswordBody):
     return {"ok": True}
 
 
-@router.get("/me")
-def me(user: auth.User = Depends(get_current_user)):
-    return user.public_dict()
-
-
 @router.post("/logout")
 async def logout(request: Request, body: LogoutBody | None = None):
     refresh_value = request.cookies.get(REFRESH_COOKIE) or (body.refresh_token if body else None)

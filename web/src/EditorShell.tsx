@@ -14,6 +14,7 @@ import { Resizer, usePanelWidth } from "./components/Resizer";
 import { ShellContext, TopbarAction } from "./components/ShellContext";
 import { useFocusTrap, useMediaQuery, useVisualViewportHeight } from "./components/hooks";
 import { useAuth } from "./auth/AuthContext";
+import { loadProfile, useProfile } from "./auth/profileStore";
 import { isLocalDevelopment } from "./auth";
 import { displayTitle, parseTime } from "./format";
 import PaneSkeleton from "./components/PaneSkeleton";
@@ -60,6 +61,8 @@ const ROUTE_TITLES: Record<string, string> = { "/projects": "Projects", "/templa
 
 export default function EditorShell() {
   const { authenticated, user, openAuth, logout } = useAuth();
+  const profile = useProfile();
+  React.useEffect(() => { if (authenticated && !isLocalDevelopment) void loadProfile(); }, [authenticated]);
   const credits = useCredits(authenticated && !isLocalDevelopment);
   const location = useLocation();
   const navigate = useNavigate();
@@ -232,7 +235,7 @@ export default function EditorShell() {
             {credits ? <NavLink to="/credits" className="credits-pill" data-low={credits.exhausted || undefined} title="اعتبار و مصرف" aria-label="اعتبار"><Icon name="wallet" size={14}/><b>{credits.unlimited ? "∞" : shortCredits(credits.balance)}</b></NavLink> : null}
           </div>
           {authenticated ? <div className="account">
-            <span className="avatar" aria-hidden="true">{initial || <Icon name="user" size={16}/>}</span>
+            <span className="avatar" aria-hidden="true">{profile?.image ? <img className="avatar-img" src={profile.image} alt="" draggable={false}/> : (initial || <Icon name="user" size={16}/>)}</span>
             <span className="account-copy"><b>{user?.name || "Editor"}</b><small>{isLocalDevelopment ? "Local workspace" : user?.email}</small></span>
             {!isLocalDevelopment ? <button className="icon-btn account-out" onClick={() => void logout()} aria-label="Log out" data-tip="Log out" data-tip-pos="top"><Icon name="logout" size={18}/></button> : null}
           </div> : null}

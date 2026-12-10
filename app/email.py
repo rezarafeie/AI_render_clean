@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from email.message import EmailMessage
+from email.utils import formataddr
 import smtplib
 import ssl
 
@@ -13,7 +14,7 @@ def smtp_is_configured() -> bool:
     return bool(settings.SMTP_HOST.strip() and settings.SMTP_USER.strip() and settings.SMTP_PASSWORD)
 
 
-def send_email(to_address: str, subject: str, text_body: str) -> None:
+def send_email(to_address: str, subject: str, text_body: str, *, html_body: str = "", from_name: str = "") -> None:
     """Send a plain-text email through the configured SMTP server.
 
     Port 465 uses implicit TLS. Other ports use STARTTLS before authenticating.
@@ -23,9 +24,12 @@ def send_email(to_address: str, subject: str, text_body: str) -> None:
 
     message = EmailMessage()
     message["Subject"] = subject
-    message["From"] = settings.SMTP_USER
+    sender = settings.SMTP_FROM.strip() or settings.SMTP_USER
+    message["From"] = formataddr((from_name, sender)) if from_name else sender
     message["To"] = to_address
     message.set_content(text_body)
+    if html_body:
+        message.add_alternative(html_body, subtype="html")
 
     context = ssl.create_default_context()
     if settings.SMTP_PORT == 465:
