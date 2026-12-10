@@ -208,6 +208,20 @@ import contextvars
 code_model: contextvars.ContextVar = contextvars.ContextVar("claude_motion_code_model", default=None)
 
 
+def balanced_model() -> str | None:
+    """«Balanced» mode for the person running this job (user ids in <JOBS_DIR>/claude_balanced, or "*" for everyone): the code of the art and the
+    scenes is written by Sonnet 5.5, which Jarvis caches (Opus is not cached there); direction and review stay on Opus. None = Opus first."""
+    try:
+        from app.config import settings
+        from app.render_cloud.hooks import identity
+        allowed = {x.strip() for x in (Path(settings.JOBS_DIR) / "claude_balanced").read_text().split() if x.strip()}
+    except Exception:
+        return None
+    who = identity.get()
+    user = str(who[0]) if who and who[0] else ""
+    return "custom:CLAUDE_SONNET_5_5#jarvis-all-models" if ("*" in allowed or (user and user in allowed)) else None
+
+
 @contextmanager
 def _long_call(seconds: float = 900, tokens: int = 32000, effort: str | None = None):
     """A whole film is one long generation: give the call its time, and let ONLY the strong provider answer it (a weaker fallback writes broken films)."""
@@ -887,7 +901,13 @@ def dedupe_art(body: str) -> tuple[str, list[str]]:
     return "".join(kept), dropped
 
 
-def write_art(direction: Direction, timeline: dict, *, previous: str = "", feedback: str = "", change: str = "", notes=None) -> str:
+def _ask_with(model: str | None):
+    """_one_ask that asks `model` first (balanced mode); the plain _one_ask when None."""
+    import functools
+    return functools.partial(_one_ask, model=model) if model else _one_ask
+
+
+def write_art(direction: Direction, timeline: dict, *, previous: str = "", feedback: str = "", change: str = "", notes=None, model: str | None = None) -> str:
     """art.tsx in short calls: the illustration list, the foundation, then the illustrations three at a time (all in parallel after the foundation)."""
     from concurrent.futures import ThreadPoolExecutor
     from creative import llm
@@ -908,7 +928,7 @@ def write_art(direction: Direction, timeline: dict, *, previous: str = "", feedb
     _say(notes, "art-plan", f"فهرست تصویرسازی‌ها آماده شد: {len(comps)} شیء", "done",
          "\n".join(f"{c['name']}({c.get('props', '')}) — {c.get('what', '')}" for c in comps))
     _say(notes, "art-base", "دارم پایهٔ تصویرسازی را می‌نویسم: پس‌زمینهٔ متحرک، گرادیان‌ها و سایه")
-    foundation = _one_ask(ART_FOUNDATION_GUIDE, _art_context(direction, timeline, extra), 28000, tries=4, seconds=720, label=("art_base", "دارم پایهٔ تصویرسازی فیلم را می‌نویسم: پس‌زمینه، گرادیان‌ها و سایه."), on_retry=lambda t: _say(notes, "art-base", "پایهٔ تصویرسازی: " + t))
+    foundation = _ask_with(model)(ART_FOUNDATION_GUIDE, _art_context(direction, timeline, extra), 28000, tries=4, seconds=720, label=("art_base", "دارم پایهٔ تصویرسازی فیلم را می‌نویسم: پس‌زمینه، گرادیان‌ها و سایه."), on_retry=lambda t: _say(notes, "art-base", "پایهٔ تصویرسازی: " + t))
     _say(notes, "art-base", f"پایهٔ تصویرسازی نوشته شد ({len(foundation.splitlines())} خط)", "done")
     chunks = [comps[i:i + ART_CHUNK] for i in range(0, len(comps), ART_CHUNK)]
     # Cached by the gateway (system message only): the guide plus everything every illustrator shares; the user message is just the component list.
@@ -922,9 +942,9 @@ def write_art(direction: Direction, timeline: dict, *, previous: str = "", feedb
         _say(notes, key, f"دارم تصویرسازی‌های {names} را می‌کشم", "active", listing)
 
         def split() -> str:
-            return "\n\n".join(part([c], index) for c in group) if len(group) > 1 else _one_ask(parts_guide, user, 14000, None, tries=3, label=("art_parts", f"دارم تصویرسازی {names} را می‌کشم."))
+            return "\n\n".join(part([c], index) for c in group) if len(group) > 1 else _ask_with(model)(parts_guide, user, 14000, None, tries=3, label=("art_parts", f"دارم تصویرسازی {names} را می‌کشم."))
 
-        code = _one_ask(parts_guide, user, 14000, split if len(group) > 1 else None, tries=3, label=("art_parts", f"دارم تصویرسازی‌های {names} را می‌کشم."), on_retry=lambda t: _say(notes, key, f"تصویرسازی {names}: " + t),
+        code = _ask_with(model)(parts_guide, user, 14000, split if len(group) > 1 else None, tries=3, label=("art_parts", f"دارم تصویرسازی‌های {names} را می‌کشم."), on_retry=lambda t: _say(notes, key, f"تصویرسازی {names}: " + t),
                         on_split=lambda t: _say(notes, key, f"تصویرسازی {names}: " + t))
         _say(notes, key, f"تصویرسازی‌های {names} آماده شد ({len(code.splitlines())} خط)", "done")
         return code
@@ -939,7 +959,8 @@ def write_art(direction: Direction, timeline: dict, *, previous: str = "", feedb
     return art_imports(body) + "\n" + body + "\n"
 
 
-def write_group(direction: Direction, timeline: dict, art_tsx: str, ids: list[str], *, previous: str = "", feedback: str = "", change: str = "", notes=None) -> str:
+def write_group(direction: Direction, timeline: dict, art_tsx: str, ids: list[str], *, previous: str = "", feedback: str = "", change: str = "", notes=None,
+                model: str | None = None) -> str:
     from creative import llm
     beats = {sc["id"]: (sc, b) for sc, b in zip(timeline["scenes"], direction.beats)}
     for i in ids:
@@ -969,9 +990,9 @@ def write_group(direction: Direction, timeline: dict, art_tsx: str, ids: list[st
             _say(notes, f"scene{int(i)}", f"صحنهٔ {int(i)}: {text}")
 
     def split() -> str:
-        return "\n\n".join(write_group(direction, timeline, art_tsx, [i], previous=previous, feedback=feedback, change=change, notes=notes) for i in ids)
+        return "\n\n".join(write_group(direction, timeline, art_tsx, [i], previous=previous, feedback=feedback, change=change, notes=notes, model=model) for i in ids)
 
-    code = _one_ask(guide, user, 14000, split if len(ids) > 1 else None, tries=3 if len(ids) == 1 else 2, on_retry=say_all, on_split=say_all,
+    code = _ask_with(model)(guide, user, 14000, split if len(ids) > 1 else None, tries=3 if len(ids) == 1 else 2, on_retry=say_all, on_split=say_all,
                     label=("scene_code", "دارم صحنهٔ " + "، ".join(str(int(i)) for i in ids) + " را کدنویسی می‌کنم."))
     code = re.sub(r"^\s*import\s.*?;\s*$", "", code, flags=re.M)          # a stray import would duplicate the header
     for i in ids:
@@ -1007,8 +1028,11 @@ def write(direction: Direction, timeline: dict, *, previous: "Film | None" = Non
           scene_feedback: dict[str, str] | None = None, redo_art: bool = True, redo: list[str] | None = None, notes=None) -> Film:
     """Write (or rewrite) the film: the art first, then every group of scenes in parallel. `redo` limits the rewrite to the groups holding those scenes."""
     from concurrent.futures import ThreadPoolExecutor
+    model = balanced_model()
+    if model:
+        _say(notes, "balanced", "حالت متعادل: کارگردانی و بررسی با Opus، کد تصویرسازی و صحنه‌ها با Sonnet (با کش)", "done")
     art = previous.art if (previous and not redo_art) else write_art(direction, timeline, previous=previous.art if previous else "",
-                                                                       feedback=art_feedback, change=change, notes=notes)
+                                                                       feedback=art_feedback, change=change, notes=notes, model=model)
     groups = groups_of(timeline)
     wanted = [g for g in groups if redo is None or any(i in redo for i in g)]
     blocks = dict(previous.blocks) if previous else {}
@@ -1016,7 +1040,8 @@ def write(direction: Direction, timeline: dict, *, previous: "Film | None" = Non
 
     def one(group):
         note = "\n".join(feedback[i] for i in group if i in feedback)
-        return group[0], write_group(direction, timeline, art, group, previous=blocks.get(group[0], "") if previous else "", feedback=note, change=change, notes=notes)
+        return group[0], write_group(direction, timeline, art, group, previous=blocks.get(group[0], "") if previous else "", feedback=note, change=change, notes=notes,
+                                     model=model)
 
     if len(wanted) > 1:                       # the first group alone writes the provider's prompt cache; the others then read the shared prefix from it
         first, code = one(wanted[0])

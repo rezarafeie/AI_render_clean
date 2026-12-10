@@ -339,20 +339,6 @@ def _beat_words(p: Plan, words: list[dict], name: str) -> str:
     return " / ".join(lines)
 
 
-def balanced_model() -> str | None:
-    """«Balanced» mode for the person running this job (user ids in <JOBS_DIR>/claude_talking_balanced, or "*" for everyone): graphics code is written by
-    Sonnet 5.5, which Jarvis caches (Opus is not cached there), while the plan and the review stay on Opus. None = the route's own order (Opus first)."""
-    try:
-        from app.config import settings
-        from app.render_cloud.hooks import identity
-        allowed = {x.strip() for x in (Path(settings.JOBS_DIR) / "claude_talking_balanced").read_text().split() if x.strip()}
-    except Exception:
-        return None
-    who = identity.get()
-    user = str(who[0]) if who and who[0] else ""
-    return "custom:CLAUDE_SONNET_5_5#jarvis-all-models" if ("*" in allowed or (user and user in allowed)) else None
-
-
 def write_graphics(p: Plan, words: list[dict], *, feedback: dict[str, str] | None = None, previous: dict[str, str] | None = None, model: str | None = None,
                    only: set[str] | None = None, note: Note | None = None) -> dict[str, str]:
     """{name: code of export const G_<name> (and its helpers)}; three graphics per call, the calls in parallel."""
@@ -651,7 +637,7 @@ def save_checkpoint(work: Path, fp: str, ck: dict, **parts) -> None:
 def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, progress: Callable[[int, str], None], cancelled: Callable[[], bool],
          render_cloud: Callable[[Path, Path], bool] | None = None, music: Callable[[str, float], Path | None] | None = None, context: str = "") -> dict:
     """The reel into `out`. Raises on failure (the caller falls back to the previous talking engine)."""
-    code_model = balanced_model()
+    code_model = cm.balanced_model()
     if code_model:
         note("plan", "حالت متعادل: برنامه و بررسی با Opus، کد گرافیک‌ها با Sonnet (با کش)", "done")
 
