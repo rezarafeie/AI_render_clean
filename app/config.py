@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
+    SMTP_RELAY: bool = False       # true: SMTP_HOST is a trusted relay that needs no login and no TLS
     SMTP_FROM: str = ""            # sender address; the SMTP user when empty
     # Sign-in codes by SMS (Kavenegar Verify Lookup). Without a key and a template Iranian numbers cannot receive codes.
     KAVENEGAR_API_KEY: str = ""

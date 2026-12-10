@@ -11,6 +11,8 @@ from .config import settings
 
 def smtp_is_configured() -> bool:
     """Return whether the SMTP host and authentication credentials are set."""
+    if settings.SMTP_RELAY:
+        return bool(settings.SMTP_HOST.strip())
     return bool(settings.SMTP_HOST.strip() and settings.SMTP_USER.strip() and settings.SMTP_PASSWORD)
 
 
@@ -32,6 +34,11 @@ def send_email(to_address: str, subject: str, text_body: str, *, html_body: str 
         message.add_alternative(html_body, subtype="html")
 
     context = ssl.create_default_context()
+    if settings.SMTP_RELAY:
+        # A mail relay of our own that accepts mail from this server without a login (and signs it with DKIM): plain SMTP, no TLS, no login.
+        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=20) as server:
+            server.send_message(message)
+        return
     if settings.SMTP_PORT == 465:
         with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, context=context, timeout=20) as server:
             server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
