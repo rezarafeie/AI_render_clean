@@ -66,6 +66,13 @@ def _customer(user_id: str, payer: dict) -> dict:
     return {k: v for k, v in customer.items() if v not in ("", None)}
 
 
+async def _settle_quietly(order_id: str) -> None:
+    try:
+        await credits.settle_order(order_id)
+    except Exception:
+        log.warning("settling order %s from the purchase page failed", order_id, exc_info=True)
+
+
 @router.get("")
 async def billing_me(request: Request):
     from app import rafieipay
@@ -73,13 +80,8 @@ async def billing_me(request: Request):
     user = _user(request)
     state, packages, orders, payer = await asyncio.gather(credits.account(user), credits.packages(active_only=True), credits.orders(user, limit=20), _payer(user))
     pending = [o["id"] for o in orders if o["status"] == "pending" and o["gateway"] == "rafieipay" and o["gateway_ref"]][:3]
-    if pending:                                     # a payment that finished while the person was away shows as paid on the next visit
-        for order_id in pending:
-            try:
-                await credits.settle_order(order_id)
-            except Exception:
-                log.warning("settling order %s on the purchase page failed", order_id, exc_info=True)
-        orders = await credits.orders(user, limit=20)
+    for order_id in pending:                        # checked in the background (Rafiei Pay can be slow): a finished payment shows as paid on the next visit
+        asyncio.get_running_loop().create_task(_settle_quietly(order_id))
     titles = {p["id"]: p["title"] for p in packages}
     for order in orders:
         order["title"] = titles.get(order.get("package_id") or "", "")
