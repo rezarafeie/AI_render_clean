@@ -243,6 +243,36 @@ def _post(url: str, headers: dict, body: dict, timeout: float) -> httpx.Response
         return client.post(url, headers=headers, json=body)
 
 
+CACHE_MIN_CHARS = 3000
+
+
+def _with_cache_marks(messages: list[dict]) -> list[dict]:
+    """Claude on an OpenAI-compatible reseller (Jarvis) caches a prompt prefix only when it is marked (tested 2026-12-10: unmarked repeat 9% cached,
+    marked repeat 92%). Mark the end of the system prompt and of the conversation before the newest message: at most 3 marks, long parts only."""
+    def marked(message: dict) -> dict:
+        content = message.get("content")
+        if isinstance(content, str):
+            if len(content) < CACHE_MIN_CHARS:
+                return message
+            return {**message, "content": [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]}
+        if isinstance(content, list) and content:
+            parts = [dict(part) if isinstance(part, dict) else part for part in content]
+            for index in range(len(parts) - 1, -1, -1):
+                part = parts[index]
+                if isinstance(part, dict) and part.get("type") == "text":
+                    if sum(len(str(x.get("text", ""))) for x in parts if isinstance(x, dict)) < CACHE_MIN_CHARS:
+                        return message
+                    parts[index] = {**part, "cache_control": {"type": "ephemeral"}}
+                    return {**message, "content": parts}
+        return message
+    out = list(messages)
+    systems = [i for i, m in enumerate(out) if m.get("role") == "system"]
+    targets = ([systems[-1]] if systems else []) + [i for i in range(max(0, len(out) - 3), len(out) - 1) if out[i].get("role") != "system"]
+    for index in targets[:3]:
+        out[index] = marked(out[index])
+    return out
+
+
 def _prepare(provider: dict, messages: list[dict], *, model: str, tokens: int, temperature, extra, stream: bool):
     key = key_for(provider["id"])
     if not key:
@@ -272,6 +302,8 @@ def _prepare(provider: dict, messages: list[dict], *, model: str, tokens: int, t
         headers["x-goog-api-key"] = key
         return key, f"{base}/models/{model}:generateContent", headers, native
     headers["Authorization"] = f"{PROVIDERS[provider['id']].get('auth', 'Bearer')} {key}"
+    if "claude" in (model or "").lower():
+        messages = _with_cache_marks(messages)
     body = adapters.payload("chat", model, messages, tokens=tokens, temperature=temperature, extra=extra)
     if provider["id"] == "openai" and re.match(r"(gpt-5|o[134])", model or ""):
         # OpenAI's reasoning models take max_completion_tokens (thinking tokens count against it), no temperature, and a reasoning effort.
@@ -516,13 +548,29 @@ def media_request(endpoint: str, candidates: list[str], body: dict, *, timeout: 
     raise last or DirectError("No provider with a key and a model for this request", 503)
 
 
-def try_fallback(messages: list[dict], *, candidates: list[str], tokens: int, temperature, timeout: float, extra,
-                 attempts: list[dict], validate=None, only: list[str] | None = None, cap: float | None = 120) -> tuple[dict, str, str] | None:
-    """Walk enabled providers with keys, in order. Returns (response, provider_id, model) or None. Appends to `attempts`."""
+def models_for(provider: dict, candidates: list[str], limit: int = 3) -> list[str]:
+    """Every model the route names for this provider, in the route's order (at most `limit`), else the provider's default.
+    A strong model that answered nothing is retried by its next named sibling on the same provider (Opus, then Sonnet) before any other provider."""
+    base = PROVIDERS[provider["id"]]
+    named = [c[len("custom:"):-len("#" + base["group"])] for c in candidates
+             if base.get("group") and str(c).startswith("custom:") and str(c).endswith("#" + base["group"])]
+    return named[:limit] or [model_for(provider, candidates)]
+
+
+def _chat_attempts(candidates: list[str], only: list[str] | None) -> list[tuple[dict, str]]:
+    pairs = []
     for provider in usable(google_first=any(str(c).startswith("google:") for c in candidates[:1])):
         if only and provider["id"] not in only:
             continue                                   # the caller allows only these providers (no weaker model answers in their place)
-        model = model_for(provider, candidates)
+        for model in models_for(provider, candidates):
+            pairs.append((provider, model))
+    return pairs
+
+
+def try_fallback(messages: list[dict], *, candidates: list[str], tokens: int, temperature, timeout: float, extra,
+                 attempts: list[dict], validate=None, only: list[str] | None = None, cap: float | None = 120) -> tuple[dict, str, str] | None:
+    """Walk enabled providers with keys, in order. Returns (response, provider_id, model) or None. Appends to `attempts`."""
+    for provider, model in _chat_attempts(candidates, only):
         started = time.monotonic()
         try:
             provider_extra = extra
@@ -548,9 +596,9 @@ def try_fallback(messages: list[dict], *, candidates: list[str], tokens: int, te
     return None
 
 
-def _stream_attempts(candidates: list[str]) -> list[tuple[dict, str]]:
+def _stream_attempts(candidates: list[str], only: list[str] | None = None) -> list[tuple[dict, str]]:
     """(provider, model) pairs in priority order: the route's own models first (as the route lists them), then each usable provider's default."""
-    providers = {p["id"]: p for p in usable(google_first=any(str(c).startswith("google:") for c in candidates[:1]))}
+    providers = {p["id"]: p for p in usable(google_first=any(str(c).startswith("google:") for c in candidates[:1])) if not only or p["id"] in only}
     by_group = {PROVIDERS[pid]["group"]: pid for pid in PROVIDERS if PROVIDERS[pid].get("group")}
     pairs: list[tuple[dict, str]] = []
     for candidate in candidates:
@@ -574,12 +622,13 @@ def _stream_attempts(candidates: list[str]) -> list[tuple[dict, str]]:
     return unique
 
 
-def stream_fallback(messages: list[dict], *, candidates: list[str], tokens: int, temperature=None, timeout: float = 60, hedge_after: float = 2.5):
+def stream_fallback(messages: list[dict], *, candidates: list[str], tokens: int, temperature=None, timeout: float = 60, hedge_after: float = 2.5,
+                    only: list[str] | None = None):
     """Stream the answer from the direct providers, fast: the first attempt starts at once, the next one joins when no text has arrived after
     ``hedge_after`` seconds (the slow one keeps running), and the first attempt to produce text wins; the others are dropped. A winner is never mixed
     with another provider. Raises DirectError when no attempt produced anything."""
     import queue
-    attempts = _stream_attempts(candidates)
+    attempts = _stream_attempts(candidates, only)
     if not attempts:
         raise DirectError("no direct provider is configured")
     events: "queue.Queue" = queue.Queue()

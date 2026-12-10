@@ -384,7 +384,7 @@ def _direct_fallback(route, endpoint, messages, cfg, candidates, tokens, extra, 
         policy = call_policy.get() or {}
         found = lm_direct.try_fallback(messages, candidates=list(candidates), tokens=min(tokens or cfg["max_tokens"], cfg["max_tokens"]),
                                        temperature=cfg["temperature"], timeout=cfg["timeout"], extra=extra, attempts=attempts, validate=validate,
-                                       only=policy.get("providers"), cap=None if policy.get("timeout") else 120)
+                                       only=policy.get("providers") or cfg.get("providers") or None, cap=None if policy.get("timeout") else 120)
     except Exception:
         log.exception("direct fallback crashed")
         return None
@@ -408,7 +408,7 @@ def _complete_direct(route, endpoint, messages, cfg, candidates, tokens, extra, 
             policy = call_policy.get() or {}
             found = lm_direct.try_fallback(messages, candidates=list(candidates), tokens=limit, temperature=cfg["temperature"],
                                            timeout=cfg["timeout"], extra=extra, attempts=attempts, validate=validate,
-                                           only=policy.get("providers"), cap=None if policy.get("timeout") else 120)
+                                           only=policy.get("providers") or cfg.get("providers") or None, cap=None if policy.get("timeout") else 120)
             if not found:
                 last = next((a for a in reversed(attempts) if a.get("error")), {})
                 raise GatewayError("Direct mode: no provider answered" + (f" ({last.get('model')}: {str(last.get('error'))[:160]})" if last else " (none has a key)"), 502)
@@ -548,7 +548,8 @@ def stream_chat(route, messages, model_override=None, probe=False, *, tokens=Non
     try:
         budget = min(300, max(1, timeout_seconds)) if timeout_seconds is not None else 120
         for piece in lm_direct.stream_fallback(messages, candidates=list(candidates), tokens=min(max((tokens or 0) * 3, 1500), cfg["max_tokens"]),
-                                               temperature=cfg["temperature"], timeout=budget):
+                                               temperature=cfg["temperature"], timeout=budget,
+                                               only=(call_policy.get() or {}).get("providers") or cfg.get("providers") or None):
             text.append(piece)
             yield piece
     except lm_direct.DirectError:

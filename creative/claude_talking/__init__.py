@@ -356,14 +356,16 @@ def write_graphics(p: Plan, words: list[dict], *, feedback: dict[str, str] | Non
             text += f"\nYOUR PREVIOUS CODE:\n{previous[g.name]}\nFIX THIS (return the complete component again): {feedback[g.name][:2500]}"
         return text
 
+    # What every call shares (guide, kit, example) is the system text: it is marked for the prompt cache, so the parallel calls read it at a fraction of the cost.
+    shared = "\n\n".join([guide, "THE KIT, src/ui.tsx:\n" + kit, "EXAMPLE graphics.tsx (another reel; its quality is the standard):\n" + example])
+
     def ask(group: list[GraphicSpec]) -> str:
-        user = "\n\n".join(["THE KIT, src/ui.tsx:\n" + kit, "EXAMPLE graphics.tsx (another reel; its quality is the standard):\n" + example,
-                            "WRITE THESE COMPONENTS NOW:\n\n" + "\n\n".join(brief(g) for g in group)])
+        user = "WRITE THESE COMPONENTS NOW:\n\n" + "\n\n".join(brief(g) for g in group)
 
         def split() -> str:
             return "\n\n".join(ask([g]) for g in group)
 
-        return cm._one_ask(guide, user, 16000, split if len(group) > 1 else None, tries=3, seconds=780,
+        return cm._one_ask(shared, user, 16000, split if len(group) > 1 else None, tries=3, seconds=780,
                           label=("graphics_code", "دارم گرافیک " + "، ".join("«" + (x.what[:40].strip() if re.search(r"[\u0600-\u06FF]", x.what or "") else x.name.replace("_", " ")) + "»" for x in group) + " را کدنویسی می‌کنم."))
 
     def one(group: list[GraphicSpec]) -> dict[str, str]:
@@ -387,8 +389,10 @@ def write_graphics(p: Plan, words: list[dict], *, feedback: dict[str, str] | Non
                 note(f"g-{g.name}", f"گرافیک «{g.name}» کدنویسی شد", "done")
         return {k: v for k, v in found.items() if re.search(rf"export\s+const\s+G_{k}\s*:", v)}
 
+    if chunks:
+        previous.update(one(chunks[0]))           # alone first: it writes the prompt cache that the parallel calls then read
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for result in pool.map(one, chunks):
+        for result in pool.map(one, chunks[1:]):
             previous.update(result)
     return previous
 
