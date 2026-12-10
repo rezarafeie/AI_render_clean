@@ -193,6 +193,8 @@ async def http_error(request: Request, exc: StarletteHTTPException):
 
 app.include_router(auth_router)
 app.include_router(authx_router)
+from .routers.billing import router as billing_router
+app.include_router(billing_router)
 app.include_router(health_router)
 app.include_router(ai.router)
 app.include_router(jobs.router)

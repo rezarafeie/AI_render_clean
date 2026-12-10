@@ -2,6 +2,7 @@ import React from "react";
 import { api, CreditOrder, CreditsBreakdown, CreditsState, CreditsUsage, CreditGroup } from "./api";
 import { friendlyError } from "./ui";
 import "./styles/credits.css";
+import { BuyCredits, Billing, loadBilling } from "./billing/BuyCredits";
 
 /** Full number with Persian digits. */
 export const fmt = (value: number | null | undefined) => value === null || value === undefined ? "—" : Math.round(value).toLocaleString("fa-IR");
@@ -69,9 +70,12 @@ export default function CreditsPage() {
   const [usage, setUsage] = React.useState<CreditsUsage | null>(null);
   const [orders, setOrders] = React.useState<CreditOrder[]>([]);
   const [page, setPage] = React.useState(1);
-  const [tab, setTab] = React.useState<Tab>("usage");
+  const [tab, setTab] = React.useState<Tab>("buy");
   const [banner, setBanner] = React.useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
   const [buying, setBuying] = React.useState("");
+  const [billing, setBilling] = React.useState<Billing | null>(null);
+  const reloadBilling = React.useCallback(() => { void loadBilling().then(setBilling).catch(e => setBanner({ tone: "error", text: friendlyError(e, "load payments") })); }, []);
+  React.useEffect(() => { if (tab === "buy") reloadBilling(); }, [tab, reloadBilling]);
   const tabChosen = React.useRef(false);
   const load = React.useCallback(() => {
     void api.creditsMe().then(value => { setState(value); if (!tabChosen.current) { tabChosen.current = true; if (value.exhausted) setTab("buy"); } }).catch(e => setBanner({ tone: "error", text: friendlyError(e, "load credits") }));
@@ -79,14 +83,15 @@ export default function CreditsPage() {
     void api.creditsOrders().then(r => setOrders(r.items)).catch(() => {});
   }, [page]);
   React.useEffect(load, [load]);
-  // Back from the payment gateway: the server asks the gateway itself (the address is only a hint) and adds the credits if the payment is verified.
+  // Back from the payment gateway (/credits?pay=ok|pending|unknown): the server already asked Rafiei Pay itself; this only says what happened.
   React.useEffect(() => {
-    const query = new URLSearchParams(window.location.search); const order = query.get("order");
-    if (!query.get("pay") || !order) return;
-    void api.creditsCheck(order).then(result => {
-      setBanner(result.status === "paid" ? { tone: "ok", text: "پرداخت تأیید شد و اعتبار به حساب شما اضافه شد." } : { tone: "warn", text: "پرداخت هنوز تأیید نشده است. اگر پول از حساب شما کم شده، چند دقیقه بعد این صفحه را دوباره باز کنید." });
-      window.history.replaceState(null, "", "/credits"); load();
-    }).catch(e => setBanner({ tone: "error", text: friendlyError(e, "check the payment") }));
+    const pay = new URLSearchParams(window.location.search).get("pay");
+    if (!pay) return;
+    tabChosen.current = true; setTab("buy");
+    setBanner(pay === "ok" ? { tone: "ok", text: "پرداخت موفق بود و اعتبارت اضافه شد." }
+      : pay === "pending" ? { tone: "warn", text: "پرداخت هنوز تأیید نشده. اگر مبلغ کم شده، چند دقیقهٔ دیگر خودکار اعمال می‌شود." }
+      : { tone: "warn", text: "این پرداخت پیدا نشد. اگر مبلغ کم شده، با پشتیبانی تماس بگیر." });
+    window.history.replaceState(null, "", "/credits"); load();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => { if (banner?.tone === "ok") { const t = window.setTimeout(() => setBanner(null), 8000); return () => window.clearTimeout(t); } }, [banner]);
   async function buy(id: string) {
@@ -107,24 +112,11 @@ export default function CreditsPage() {
     {state?.exhausted ? <div className="cp-alert" data-tone="error"><span>اعتبار شما تمام شده است؛ درخواست جدید پذیرفته نمی‌شود. کارهای در حال اجرا تا پایان ادامه می‌یابند.</span></div> : null}
     {banner ? <div className="cp-alert" data-tone={banner.tone} role={banner.tone === "error" ? "alert" : "status"}><span>{banner.text}</span><button aria-label="بستن" onClick={() => setBanner(null)}>×</button></div> : null}
     <nav className="cp-tabs" aria-label="بخش‌های اعتبار">
-      {([["usage", "مصرف"], ["buy", "خرید اعتبار"], ["log", "تراکنش‌ها"]] as const).map(([id, label]) => <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}
+      {([["buy", "خرید اعتبار"], ["usage", "مصرف"], ["log", "تراکنش‌ها"]] as const).map(([id, label]) => <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}
     </nav>
 
     {tab === "buy" ? <>
-      <div className="cp-packs">{packs.map(p => {
-        const base = packs.find(x => x.price > 0 && x.credits > 0);
-        const per = p.price > 0 ? p.price / (p.credits / 1_000_000) : 0;
-        const basePer = base ? base.price / (base.credits / 1_000_000) : 0;
-        const off = per && basePer && per < basePer ? Math.round((1 - per / basePer) * 100) : 0;
-        return <div className="cp-pack" key={p.id} data-best={p.id === best || undefined}>
-          <div className="cp-pack-head"><span className="name">{p.title}</span>{p.id === best ? <span className="tag">پرفروش</span> : off ? <span className="tag soft">{off.toLocaleString("fa-IR")}٪ به‌صرفه‌تر</span> : null}</div>
-          <div className="cp-pack-amount"><span className="big">{short(p.credits)}</span><span className="unit">اعتبار</span></div>
-          <div className="cp-pack-price"><span>{p.price > 0 ? <><b>{p.price.toLocaleString("fa-IR")}</b> {p.currency === "IRT" ? "تومان" : p.currency}</> : "به‌زودی"}</span>
-            {per ? <small>هر میلیون اعتبار {Math.round(per).toLocaleString("fa-IR")} تومان</small> : null}</div>
-          <div className="cp-uses" aria-label="تقریباً به اندازهٔ">{PACK_USES.map(id => { const e = ENGINE_COST.find(x => x.id === id)!; const n = p.credits / e.typical;
-            return <div key={id} data-low={n < 1 || undefined}><b>{count(n)}</b><span>{e.id === "pro" ? "اجرای Pro" : e.name}</span></div>; })}</div>
-          <button disabled={p.price <= 0 || buying !== ""} onClick={() => void buy(p.id)}>{buying === p.id ? "در حال انتقال…" : p.price > 0 ? "خرید" : "به‌زودی"}</button>
-        </div>; })}</div>
+      {billing ? <BuyCredits data={billing} onReload={reloadBilling}/> : <div className="cp-empty">در حال بارگذاری…</div>}
       <section className="cp-card cp-engines"><div className="cp-engines-head"><h2>مصرف حدودی هر کار</h2>
         <p className="cp-sub">بر پایهٔ مصرف واقعی کارهای ۱۰ روز اخیر. مقدار دقیق به طول ویدیو، تعداد اصلاح‌ها و پیچیدگی کار بستگی دارد.</p></div>
         <div className="cp-scale" aria-hidden="true"><span style={{ insetInlineStart: `${scale(100_000)}%` }}>۱۰۰ هزار</span><span style={{ insetInlineStart: `${scale(1_000_000)}%` }}>۱ میلیون</span><span style={{ insetInlineStart: `${scale(10_000_000)}%` }}>۱۰ میلیون</span></div>
@@ -134,8 +126,6 @@ export default function CreditsPage() {
           <div className="cp-eng-amt"><b>{rangeText(e.min, e.max)}</b>{e.tail ? <small>{e.tail}</small> : null}</div>
         </div>)}
       </section>
-      <p className="cp-note">پرداخت از طریق درگاه امن رفیعی‌پی انجام می‌شود و بعد از تأیید، اعتبار خودکار به حساب شما اضافه می‌شود.</p>
-      {orders.length ? <section className="cp-card"><h2>سفارش‌های من{paid ? ` · ${fmt(paid)} پرداخت‌شده` : ""}</h2>{orders.slice(0, 8).map(o => <div className="cp-row" key={o.id}><div className="main"><b>{short(o.credits)} اعتبار</b><small>{when(o.created_at)}</small></div><span className="amt" style={{ fontWeight: 500, color: o.status === "paid" ? "var(--success)" : undefined }}>{STATUS[o.status] || o.status}</span></div>)}</section> : null}
     </> : null}
 
     {tab === "usage" ? (usage ? <><Groups rows={usage.projects} title="به‌تفکیک ویدیو و پروژه" project/><Groups rows={usage.chats} title="به‌تفکیک چت"/></> : <div className="cp-empty">در حال بارگذاری…</div>) : null}

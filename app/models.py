@@ -395,3 +395,6 @@ class CreditOrder(Base):
     gateway_ref: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     created_at: Mapped[str] = mapped_column(String(40))
     paid_at: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)      # zibal | zarinpal | snapppay | None (the Rafiei Pay page)
+    ref_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)     # the bank's tracking number
+    error: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)

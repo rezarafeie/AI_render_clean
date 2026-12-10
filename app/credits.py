@@ -24,7 +24,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from app.database import AsyncSessionLocal, DB_AVAILABLE
@@ -196,6 +196,17 @@ async def _session():
                     connection = await again.connection()
                     await connection.run_sync(lambda sync: Base.metadata.create_all(sync, tables=_TABLES, checkfirst=True))
                     await again.commit()
+        async with AsyncSessionLocal() as db:        # columns added later (older images ignore them, so a rollback still works)
+            try:
+                for ddl in ("ALTER TABLE credit_orders ADD COLUMN IF NOT EXISTS method VARCHAR(16)",
+                            "ALTER TABLE credit_orders ADD COLUMN IF NOT EXISTS ref_id VARCHAR(120)",
+                            "ALTER TABLE credit_orders ADD COLUMN IF NOT EXISTS error VARCHAR(300)",
+                            "CREATE INDEX IF NOT EXISTS ix_credit_orders_gateway_ref ON credit_orders (gateway_ref)"):
+                    await db.execute(text(ddl))
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                log.warning("could not add the newer credit_orders columns", exc_info=True)
         _schema_ready = True
     async with AsyncSessionLocal() as db:
         yield db
@@ -341,7 +352,35 @@ async def save_package(item: dict) -> dict:
 
 def _order(row: CreditOrder) -> dict:
     return {"id": row.id, "user_id": row.user_id, "package_id": row.package_id, "credits": int(row.credits), "price": int(row.price), "currency": row.currency,
-            "status": row.status, "gateway": row.gateway, "gateway_ref": row.gateway_ref, "created_at": row.created_at, "paid_at": row.paid_at}
+            "status": row.status, "gateway": row.gateway, "gateway_ref": row.gateway_ref, "created_at": row.created_at, "paid_at": row.paid_at,
+            "method": row.method, "ref_id": row.ref_id, "error": row.error}
+
+
+# Payment methods, in the order the purchase page shows them. "" = the Rafiei Pay page, where the payer picks the method.
+GATEWAYS = {
+    "zibal": {"name": "زیبال"},
+    "zarinpal": {"name": "زرین‌پال"},
+    "snapppay": {"name": "اسنپ‌پی", "needsMobile": True, "max": 50_000_000},
+    "": {"name": "رفیعی‌پی"},
+}
+
+
+def active_gateways() -> list[dict]:
+    """The methods switched on in the credit settings ("gateways": [...]), all four by default."""
+    wanted = settings().get("gateways")
+    ids = [g for g in (wanted if isinstance(wanted, list) else list(GATEWAYS)) if g in GATEWAYS]
+    return [{"id": g, **{k: v for k, v in GATEWAYS[g].items() if k != "name"}} for g in ids]
+
+
+def norm_mobile(value) -> str | None:
+    """+98… / 0098… / 98… / 9xxxxxxxxx / Persian digits → 09xxxxxxxxx; anything else None."""
+    import re as _re
+    text = str(value or "").translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    digits = _re.sub(r"\D", "", text)
+    if digits.startswith("0098"): digits = digits[4:]
+    elif digits.startswith("98") and len(digits) == 12: digits = digits[2:]
+    if digits.startswith("0"): digits = digits[1:]
+    return "0" + digits if _re.fullmatch(r"9\d{9}", digits) else None
 
 
 async def create_order(user_id: str, package_id: str) -> dict:
@@ -371,8 +410,9 @@ async def mark_paid(order_id: str, *, gateway: str = "manual", gateway_ref: str 
     return _order(row)
 
 
-async def start_payment(order_id: str, user_id: str, return_base: str) -> dict:
-    """Send an order of this person to Rafiei Pay. Returns the order plus {"payment_url"} to redirect to."""
+async def start_payment(order_id: str, user_id: str, return_base: str, *, gateway: str = "", customer: dict | None = None, mobile: str | None = None) -> dict:
+    """Send an order of this person to Rafiei Pay, on a direct gateway or the Rafiei Pay page (gateway ""). When a direct gateway refuses and the
+    Rafiei Pay page is switched on, the payer goes to that page instead. Returns the order plus {"payment_url"} to redirect to."""
     from app import rafieipay
     async with _session() as db:
         row = await db.get(CreditOrder, order_id)
@@ -380,15 +420,33 @@ async def start_payment(order_id: str, user_id: str, return_base: str) -> dict:
             raise KeyError(order_id)
         if row.price <= 0:
             raise ValueError("این بسته هنوز قیمت ندارد.")
-        price, credits_, currency = int(row.price), int(row.credits), row.currency
+        price, credits_, currency, package_id = int(row.price), int(row.credits), row.currency, row.package_id
     if currency != "IRT":
         raise ValueError("پرداخت آنلاین فقط برای قیمت به تومان فعال است.")
-    paid = await rafieipay.request_payment(amount_toman=price, order_id=order_id, description=f"خرید {credits_:,} اعتبار EditorGPT",
-                                           callback_url=f"{return_base}/api/webhook/rafieipay/return?order_id={order_id}", metadata={"app": "editorgpt", "credits": credits_})
+    description = f"خرید {credits_:,} اعتبار ادیتور جی‌پی‌تی".replace(",", "٬")
+    common = dict(amount_toman=price, order_id=order_id, description=description, customer=customer, mobile=mobile,
+                  callback_url=f"{return_base}/api/webhook/rafieipay/return?order_id={order_id}",
+                  metadata={"source": "editorgpt", "app": "editorgpt", "user_id": str(user_id), "package_id": package_id, "credits": credits_})
+    method = gateway or None
+    try:
+        paid = await rafieipay.request_payment(gateway=method, **common)
+    except rafieipay.PayError as exc:
+        if not method or "" not in [g["id"] for g in active_gateways()]:
+            raise
+        log.warning("gateway %s refused order %s (%s); sending the payer to the Rafiei Pay page", method, order_id, str(exc)[:200])
+        method = None
+        paid = await rafieipay.request_payment(gateway=None, **common)
     async with _session() as db:
-        await db.execute(update(CreditOrder).where(CreditOrder.id == order_id, CreditOrder.status == "pending").values(gateway="rafieipay", gateway_ref=paid["payment_id"]))
+        await db.execute(update(CreditOrder).where(CreditOrder.id == order_id, CreditOrder.status == "pending")
+                         .values(gateway="rafieipay", gateway_ref=paid["payment_id"], method=method))
         await db.commit()
     return {**(await _order_by_id(order_id)), "payment_url": paid["url"]}
+
+
+async def fail_order(order_id: str, error: str) -> None:
+    async with _session() as db:
+        await db.execute(update(CreditOrder).where(CreditOrder.id == order_id, CreditOrder.status == "pending").values(status="failed", error=error[:300]))
+        await db.commit()
 
 
 async def order_id_for(ident: str) -> str | None:
@@ -420,12 +478,39 @@ async def settle_order(order_id: str) -> dict:
     except rafieipay.PayError:
         log.warning("could not check payment of order %s", order_id, exc_info=True)
         return order
-    if str(payment.get("status")) == "verified":
-        if int(payment.get("amount_toman") or -1) != int(order["price"]):
+    if str(payment.get("status") or "").lower() in ("verified", "paid"):
+        try:
+            amount = int(payment.get("amount_toman"))
+        except (TypeError, ValueError):
+            amount = -1
+        if amount != int(order["price"]):
             log.error("payment amount mismatch for order %s: paid %s, expected %s", order_id, payment.get("amount_toman"), order["price"])
-            return order
-        return await mark_paid(order_id, gateway="rafieipay", gateway_ref=str(payment.get("ref_id") or order["gateway_ref"]), actor="rafieipay")
+            async with _session() as db:
+                await db.execute(update(CreditOrder).where(CreditOrder.id == order_id).values(error=f"amount mismatch: paid {amount}"))
+                await db.commit()
+            return await _order_by_id(order_id)
+        ref = str(payment.get("ref_id") or "") or None
+        async with _session() as db:
+            await db.execute(update(CreditOrder).where(CreditOrder.id == order_id, CreditOrder.status == "pending").values(ref_id=ref))
+            await db.commit()
+        return await mark_paid(order_id, gateway="rafieipay", gateway_ref=order["gateway_ref"], actor="rafieipay")
     return order
+
+
+async def settle_pending(max_age_hours: int = 48) -> int:
+    """Settle every recent pending Rafiei Pay order (the browser return and the webhook may both be lost). Returns how many became paid."""
+    from datetime import timedelta
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
+    async with _session() as db:
+        ids = [r.id for r in (await db.execute(select(CreditOrder).where(CreditOrder.status == "pending", CreditOrder.gateway == "rafieipay",
+                                                                        CreditOrder.gateway_ref.is_not(None), CreditOrder.created_at > cutoff))).scalars()]
+    done = 0
+    for order_id in ids:
+        try:
+            done += (await settle_order(order_id))["status"] == "paid"
+        except Exception:
+            log.warning("settling pending order %s failed", order_id, exc_info=True)
+    return done
 
 
 async def orders(user_id: str | None = None, limit: int = 100) -> list[dict]:

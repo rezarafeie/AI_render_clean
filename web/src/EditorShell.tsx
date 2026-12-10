@@ -232,7 +232,7 @@ export default function EditorShell() {
         <div className="sb-foot">
           <div className="sb-settings-row">
             {hermesMode ? <NavLink to="/settings" {...tip("Settings")}><Icon name="settings"/><span>Settings</span></NavLink> : <NavLink to="/settings" {...tip("Settings")} aria-current={settingsActive ? "page" : undefined}><Icon name="settings"/><span>Settings</span></NavLink>}
-            {credits ? <NavLink to="/credits" className="credits-pill" data-low={credits.exhausted || undefined} title="اعتبار و مصرف" aria-label="اعتبار"><Icon name="wallet" size={14}/><b>{credits.unlimited ? "∞" : shortCredits(credits.balance)}</b></NavLink> : null}
+            {credits ? <NavLink to="/credits" className="credits-pill" data-low={credits.exhausted || undefined} title="اعتبار و مصرف" aria-label="اعتبار"><Icon name="crown" size={14}/><b>{credits.unlimited ? "∞" : shortCredits(credits.balance)}</b></NavLink> : null}
           </div>
           {authenticated ? <div className="account">
             <span className="avatar" aria-hidden="true">{profile?.image ? <img className="avatar-img" src={profile.image} alt="" draggable={false}/> : (initial || <Icon name="user" size={16}/>)}</span>

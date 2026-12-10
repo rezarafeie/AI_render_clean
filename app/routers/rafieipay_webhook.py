@@ -16,8 +16,16 @@ _ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
 def _ids(body) -> list[str]:
+    """order_id / payment_id / id from the root, payment, body, body.payment, data and data.payment."""
     found = []
-    sources = [body] + ([body["payment"]] if isinstance(body, dict) and isinstance(body.get("payment"), dict) else [])
+    sources = [body]
+    if isinstance(body, dict):
+        for key in ("payment", "body", "data"):
+            inner = body.get(key)
+            if isinstance(inner, dict):
+                sources.append(inner)
+                if isinstance(inner.get("payment"), dict):
+                    sources.append(inner["payment"])
     for source in sources:
         if isinstance(source, dict):
             for key in ("order_id", "payment_id", "id"):
@@ -62,4 +70,4 @@ async def back_from_gateway(order_id: str = ""):
         except Exception:
             log.exception("settling order %s on return failed", order_id)
             state = "pending"
-    return RedirectResponse(f"/credits?pay={state}&order={order_id if _ID.match(order_id or '') else ''}", status_code=303)
+    return RedirectResponse(f"/credits?pay={state}", status_code=303, headers={"cache-control": "no-store"})

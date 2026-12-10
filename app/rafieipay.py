@@ -75,23 +75,33 @@ async def _call(method: str, path: str, *, body: dict | None = None, query: dict
     return data
 
 
-async def request_payment(*, amount_toman: int, order_id: str, description: str, callback_url: str, gateway: str | None = None, metadata: dict | None = None) -> dict:
-    """Start a payment. Returns {"payment_id", "url", ...}; send the person's browser to `url`."""
+def _unwrap(data):
+    """Rafiei Pay answers are sometimes wrapped in "data" and/or "body"; a payment record may sit under "payment"."""
+    d = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), dict) else data
+    x = d.get("body") if isinstance(d, dict) and isinstance(d.get("body"), dict) else d
+    return x if isinstance(x, dict) else {}
+
+
+async def request_payment(*, amount_toman: int, order_id: str, description: str, callback_url: str, gateway: str | None = None,
+                          metadata: dict | None = None, customer: dict | None = None, mobile: str | None = None) -> dict:
+    """Start a payment. `gateway` = "zibal" | "zarinpal" | "snapppay" for a direct gateway, None for the Rafiei Pay page (the payer picks there).
+    Returns {"payment_id", "url"}; send the person's browser to `url`."""
     body = {"amount_toman": int(amount_toman), "order_id": order_id, "description": description, "callback_url": callback_url}
     if gateway: body["gateway"] = gateway
+    if mobile: body["customer_mobile"] = mobile
+    if customer: body["customer"] = customer
     if metadata: body["metadata"] = metadata
-    data = await _call("POST", "/functions/v1/payments-request", body=body)
-    url = data.get("checkout_url") or data.get("payment_url")
-    if not data.get("payment_id") or not url:
+    x = _unwrap(await _call("POST", "/functions/v1/payments-request", body=body))
+    url = (x.get("payment_url") or x.get("checkout_url")) if gateway else (x.get("checkout_url") or x.get("payment_url"))
+    if not x.get("payment_id") or not url:
         raise PayError("rafieipay answered without a payment id / url")
-    return {"payment_id": str(data["payment_id"]), "url": url, "payment_url": data.get("payment_url"), "checkout_url": data.get("checkout_url")}
+    return {"payment_id": str(x["payment_id"]), "url": url}
 
 
 async def get_payment(payment_id: str) -> dict:
-    """The authoritative record: {"status": "verified"|..., "amount_toman": int, "ref_id": ...}."""
-    data = await _call("GET", "/functions/v1/payments-get", query={"id": payment_id})
-    body = data.get("body") if isinstance(data.get("body"), dict) else data
-    return body.get("payment") if isinstance(body.get("payment"), dict) else body
+    """The authoritative record: {"status": "verified"|"paid"|..., "amount_toman": int, "ref_id": ...}."""
+    x = _unwrap(await _call("GET", "/functions/v1/payments-get", query={"id": payment_id}))
+    return x.get("payment") if isinstance(x.get("payment"), dict) else x
 
 
 def webhook_signature_ok(raw: bytes, timestamp: str | None, signature: str | None, *, tolerance: int = 600) -> bool:
@@ -104,4 +114,7 @@ def webhook_signature_ok(raw: bytes, timestamp: str | None, signature: str | Non
             return False
     except ValueError:
         return False
-    return hmac.compare_digest(sign(cfg["api_secret"], timestamp, raw.decode("utf-8", "replace")), signature.strip().lower())
+    given = signature.strip().lower()
+    if given.startswith("sha256="):
+        given = given[7:]
+    return hmac.compare_digest(sign(cfg["api_secret"], timestamp, raw.decode("utf-8", "replace")), given)

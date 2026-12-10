@@ -1,0 +1,69 @@
+/* Buy credits (Direct-style): hero, numbered steps, compact package rows, payment methods with logos, summary, history. */
+.bl { display: grid; gap: 14px; max-width: 720px; }
+.bl-hero { display: flex; align-items: center; gap: 14px; padding: 18px; border: 1px solid var(--border); border-radius: 20px; background: linear-gradient(180deg, var(--surface, var(--active)), var(--bg)); }
+.bl-hero-ic { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 14px; background: var(--ink, #111); color: var(--on-ink, #fff); }
+.bl-hero b { display: block; font-size: 16px; font-weight: 800; }
+.bl-hero small { display: block; margin-top: 3px; font-size: 13px; color: var(--text-2); line-height: 1.7; }
+.bl-step { display: flex; align-items: center; gap: 9px; margin: 10px 0 0; font-size: 15px; font-weight: 700; }
+.bl-step span { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink, #111); color: var(--on-ink, #fff); font-size: 13px; }
+.bl-packs { display: grid; gap: 8px; }
+.bl-pack { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid var(--border); border-radius: 16px; background: var(--bg); color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.bl-pack[data-on] { border-color: var(--ink, #111); box-shadow: 0 0 0 1px var(--ink, #111); }
+.bl-pack[data-off] { opacity: .5; cursor: default; }
+.bl-radio { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--border-strong, var(--text-3)); color: var(--on-ink, #fff); }
+[data-on] > .bl-radio { background: var(--ink, #111); border-color: var(--ink, #111); }
+.bl-pack-name { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.bl-pack-name b { display: flex; align-items: center; gap: 6px; font-size: 14.5px; font-weight: 700; }
+.bl-pack-name small, .bl-pack-price small { font-size: 12px; color: var(--text-3); }
+.bl-pack-price { display: grid; gap: 2px; text-align: end; }
+.bl-pack-price b { font-size: 14.5px; font-weight: 800; white-space: nowrap; }
+.bl-tag { font-style: normal; font-size: 10.5px; font-weight: 700; color: #fff; padding: 2px 8px; border-radius: 999px; background: linear-gradient(135deg, #fb923c, #f97316); }
+.bl-shared { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; color: var(--text-2); }
+.bl-shared svg { color: #16a34a; flex: none; }
+.bl-methods { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+.bl-method { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1.5px solid var(--border); border-radius: 16px; background: var(--bg); color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.bl-method[data-on] { border-color: var(--ink, #111); box-shadow: 0 0 0 1px var(--ink, #111); }
+.bl-logo { flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; background: #fff; border: 1px solid var(--border); overflow: hidden; color: #111; }
+.bl-logo img { width: 30px; height: 30px; object-fit: contain; }
+.bl-method-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.bl-method-text b { font-size: 14px; font-weight: 700; }
+.bl-method-text small { font-size: 12px; color: var(--text-3); line-height: 1.6; }
+.bl-err { margin: 0; font-size: 13px; color: #dc2626; }
+.bl-err a { color: inherit; text-decoration: underline; }
+.bl-sum { display: grid; gap: 10px; padding: 16px; border-radius: 18px; background: var(--surface, var(--active)); }
+.bl-sum > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13.5px; }
+.bl-sum > div > span { color: var(--text-2); }
+.bl-sum > div > b { font-weight: 700; text-align: end; display: grid; }
+.bl-sum small { font-weight: 500; color: var(--text-3); font-size: 12px; }
+.bl-total { padding-top: 10px; border-top: 1px dashed var(--border); }
+.bl-total b { font-size: 17px; font-weight: 800; }
+.bl-pay { height: 50px; width: 100%; border: 0; border-radius: 14px; background: var(--ink, #111); color: var(--on-ink, #fff); font: inherit; font-size: 15px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; }
+.bl-pay:disabled { opacity: .4; cursor: default; }
+.bl-safe { display: flex; align-items: center; justify-content: center; gap: 6px; margin: -4px 0 0; font-size: 12.5px; color: var(--text-2); }
+.bl-safe svg { color: #16a34a; }
+.bl-history { display: grid; gap: 4px; margin-top: 10px; }
+.bl-history h3 { margin: 0 0 6px; font-size: 15px; font-weight: 700; }
+.bl-order { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.bl-order:last-child { border-bottom: 0; }
+.bl-order-ic { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; }
+[data-tone="ok"] { color: #16a34a; } [data-tone="wait"] { color: #ca8a04; } [data-tone="bad"] { color: #dc2626; }
+.bl-order-ic[data-tone="ok"] { background: rgba(22, 163, 74, .1); } .bl-order-ic[data-tone="wait"] { background: rgba(202, 138, 4, .12); } .bl-order-ic[data-tone="bad"] { background: rgba(220, 38, 38, .1); }
+.bl-order-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.bl-order-main b { font-size: 14px; font-weight: 600; }
+.bl-order-main small { font-size: 12px; color: var(--text-3); }
+.bl-order-amt { display: grid; gap: 2px; text-align: end; }
+.bl-order-amt b { font-size: 13.5px; font-weight: 700; white-space: nowrap; }
+.bl-order-amt small { font-size: 12px; }
+.bl-banner { display: flex; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: 14px; font-size: 13.5px; line-height: 1.8; cursor: pointer; border: 0; text-align: start; font: inherit; width: 100%; }
+.bl-banner[data-tone="ok"] { background: rgba(22, 163, 74, .1); }
+.bl-banner[data-tone="wait"] { background: rgba(202, 138, 4, .12); }
+@media (max-width: 640px) {
+  .bl-hero { border-radius: 16px; padding: 14px; }
+  .bl-hero-ic { width: 38px; height: 38px; }
+  .bl-step span { width: 22px; height: 22px; font-size: 12px; }
+  .bl-methods { grid-template-columns: 1fr 1fr; }
+  .bl-method { position: relative; flex-direction: column; align-items: flex-start; gap: 8px; }
+  .bl-method > .bl-radio { position: absolute; top: 10px; left: 10px; }
+  .bl-logo { width: 34px; height: 34px; }
+  .bl-logo img { width: 26px; height: 26px; }
+}
