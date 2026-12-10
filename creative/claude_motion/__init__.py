@@ -882,6 +882,15 @@ def art_imports(body: str) -> str:
     return base + (f"import {{{', '.join(used)}}} from './lib';\n" if used else "")
 
 
+def refresh_art_imports(art: str) -> str:
+    """The art file with its import lines written again from its body (art_imports), so a saved film whose imports missed a kit name builds as it is."""
+    lines = art.split("\n")
+    if not any(line.startswith("import ") for line in lines):
+        return art
+    body = "\n".join(line for line in lines if not line.startswith("import ")).lstrip("\n")
+    return art_imports(body) + "\n" + body
+
+
 _DECL = re.compile(r"^(?:export\s+)?(?:const|let|var|function|class)\b\s*([A-Za-z_]\w*)?", re.M)
 
 
@@ -1016,6 +1025,7 @@ class Film(BaseModel):
 
     def code(self, timeline: dict) -> "Code":
         art, _ = dedupe_art(self.art)                              # a name two illustrators both wrote stays defined once (also in films saved before this check)
+        art = refresh_art_imports(art)                             # imports from the code itself (a film saved with a missing import builds on retry, unchanged)
         ids = [s["id"] for s in timeline["scenes"]]
         body = "\n\n".join(self.blocks[g[0]] for g in groups_of(timeline) if g[0] in self.blocks)
         art, body, _twins = contract.repair(art, body)             # an HTML illustration placed inside an svg is invisible: give it an svg twin (see contract.py)
