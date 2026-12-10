@@ -622,7 +622,7 @@ def _stream_attempts(candidates: list[str], only: list[str] | None = None) -> li
     return unique
 
 
-def stream_fallback(messages: list[dict], *, candidates: list[str], tokens: int, temperature=None, timeout: float = 60, hedge_after: float = 2.5,
+def stream_fallback(messages: list[dict], *, candidates: list[str], tokens: int, temperature=None, timeout: float = 60, hedge_after: float | None = None,
                     only: list[str] | None = None):
     """Stream the answer from the direct providers, fast: the first attempt starts at once, the next one joins when no text has arrived after
     ``hedge_after`` seconds (the slow one keeps running), and the first attempt to produce text wins; the others are dropped. A winner is never mixed
@@ -661,7 +661,9 @@ def stream_fallback(messages: list[dict], *, candidates: list[str], tokens: int,
 
     launch()
     while True:
-        if state["winner"] is None and started < len(attempts) and (not alive or time.monotonic() - last_start >= hedge_after):
+        # The next attempt starts only when the previous one failed (or, with hedge_after, was silent that long). A hedged attempt that loses is
+        # still billed in full by the provider (Jarvis shows them as 499 with an estimated charge), so hedging is off unless a caller asks for it.
+        if state["winner"] is None and started < len(attempts) and (not alive or (hedge_after is not None and time.monotonic() - last_start >= hedge_after)):
             launch()
         try:
             index, kind, value = events.get(timeout=0.1)
