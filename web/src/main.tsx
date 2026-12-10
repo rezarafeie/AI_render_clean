@@ -104,7 +104,7 @@ function App() {
     <Route path="/forgot-password" element={<ForgotPassword/>}/><Route path="/reset-password" element={<ResetPassword/>}/>
     <Route path="/panel/:conversationId?" element={<RequireAuth><ManualPanel/></RequireAuth>}/>
     <Route path="/welcome" element={<Landing/>}/>
-    <Route element={<EditorShell/>}>
+    <Route element={<RequireAuth><EditorShell/></RequireAuth>}>
       <Route index element={<Navigate to="/studio" replace/>}/><Route path="studio/:conversationId?" element={<Studio/>}/>
       <Route path="projects" element={<RequireAuth><Projects/></RequireAuth>}/><Route path="templates" element={<Templates/>}/><Route path="guide" element={<RequireAuth><EngineGuide/></RequireAuth>}/><Route path="settings" element={<RequireAuth><Settings/></RequireAuth>}/>
       <Route path="settings/ai" element={<RequireAuth><AIModels/></RequireAuth>}/>

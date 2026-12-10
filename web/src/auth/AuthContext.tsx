@@ -23,8 +23,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const notifyChanged = React.useCallback(() => setVersion(value => value + 1), []);
   const openAuth = React.useCallback((mode: AuthMode = "login") => {
-    if (window.matchMedia("(max-width: 700px)").matches) setSheet(mode);
-    else navigate(mode === "login" ? "/login" : "/signup", { state: { from: location.pathname + location.search } });
+    // One page for every screen size: a sheet over the page jumps when the phone keyboard opens.
+    navigate("/login", { state: { from: location.pathname + location.search } });
   }, [navigate, location.pathname, location.search]);
   const logout = React.useCallback(async () => {
     if (!isLocalDevelopment) await fetch("/api/auth/logout", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => undefined);
