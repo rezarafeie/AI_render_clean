@@ -339,7 +339,21 @@ def _beat_words(p: Plan, words: list[dict], name: str) -> str:
     return " / ".join(lines)
 
 
-def write_graphics(p: Plan, words: list[dict], *, feedback: dict[str, str] | None = None, previous: dict[str, str] | None = None,
+def balanced_model() -> str | None:
+    """«Balanced» mode for the person running this job (user ids in <JOBS_DIR>/claude_talking_balanced, or "*" for everyone): graphics code is written by
+    Sonnet 5.5, which Jarvis caches (Opus is not cached there), while the plan and the review stay on Opus. None = the route's own order (Opus first)."""
+    try:
+        from app.config import settings
+        from app.render_cloud.hooks import identity
+        allowed = {x.strip() for x in (Path(settings.JOBS_DIR) / "claude_talking_balanced").read_text().split() if x.strip()}
+    except Exception:
+        return None
+    who = identity.get()
+    user = str(who[0]) if who and who[0] else ""
+    return "custom:CLAUDE_SONNET_5_5#jarvis-all-models" if ("*" in allowed or (user and user in allowed)) else None
+
+
+def write_graphics(p: Plan, words: list[dict], *, feedback: dict[str, str] | None = None, previous: dict[str, str] | None = None, model: str | None = None,
                    only: set[str] | None = None, note: Note | None = None) -> dict[str, str]:
     """{name: code of export const G_<name> (and its helpers)}; three graphics per call, the calls in parallel."""
     feedback, previous = feedback or {}, dict(previous or {})
@@ -365,7 +379,7 @@ def write_graphics(p: Plan, words: list[dict], *, feedback: dict[str, str] | Non
         def split() -> str:
             return "\n\n".join(ask([g]) for g in group)
 
-        return cm._one_ask(shared, user, 16000, split if len(group) > 1 else None, tries=3, seconds=780,
+        return cm._one_ask(shared, user, 16000, split if len(group) > 1 else None, tries=3, seconds=780, model=model,
                           label=("graphics_code", "دارم گرافیک " + "، ".join("«" + (x.what[:40].strip() if re.search(r"[\u0600-\u06FF]", x.what or "") else x.name.replace("_", " ")) + "»" for x in group) + " را کدنویسی می‌کنم."))
 
     def one(group: list[GraphicSpec]) -> dict[str, str]:
@@ -637,6 +651,10 @@ def save_checkpoint(work: Path, fp: str, ck: dict, **parts) -> None:
 def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, progress: Callable[[int, str], None], cancelled: Callable[[], bool],
          render_cloud: Callable[[Path, Path], bool] | None = None, music: Callable[[str, float], Path | None] | None = None, context: str = "") -> dict:
     """The reel into `out`. Raises on failure (the caller falls back to the previous talking engine)."""
+    code_model = balanced_model()
+    if code_model:
+        note("plan", "حالت متعادل: برنامه و بررسی با Opus، کد گرافیک‌ها با Sonnet (با کش)", "done")
+
     def check():
         if cancelled():
             raise Cancelled()
@@ -668,7 +686,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     saved_code = {k: v for k, v in (ck.get("code") or {}).items() if k in {g.name for g in p.graphics}}
     redo = {g.name for g in p.graphics} - set(saved_code)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        drawing = pool.submit(write_graphics, p, words, previous=saved_code, only=redo, note=note) if redo else None
+        drawing = pool.submit(write_graphics, p, words, previous=saved_code, only=redo, note=note, model=code_model) if redo else None
         if ck.get("cut") == round(cut["total"], 3) and (work / "public" / "cut.mp4").is_file() and (work / "voice.wav").is_file():
             cut_file, voice = work / "public" / "cut.mp4", work / "voice.wav"
         else:
@@ -690,7 +708,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     for attempt in range(4):
         missing = [n for n in names if n not in code]
         if missing and attempt < 3:
-            code = write_graphics(p, words, previous=code, only=set(missing), note=note)
+            code = write_graphics(p, words, previous=code, only=set(missing), note=note, model=code_model)
         for n in [n for n in names if n not in code]:                    # a graphic that could not be written: its beat shows the speaker instead
             for b in p.beats:
                 if b.graphic == n:
@@ -713,7 +731,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
         if attempt == 2:                                                 # last chance: drop what still breaks
             code = {n: c for n, c in code.items() if n not in wrong}
             continue
-        code = write_graphics(p, words, previous=code, only=set(wrong), feedback={n: detail for n in wrong}, note=note)
+        code = write_graphics(p, words, previous=code, only=set(wrong), feedback={n: detail for n in wrong}, note=note, model=code_model)
     check()
 
     sheet = cm.contact_sheet(built, work / "qa" / "sheet.jpg")
@@ -737,7 +755,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
         trial = work.parent / (work.name + "-trial")
         asked, fixed = dict(fixes), False
         for round_ in range(2):                                          # a fix that does not build gets one more try, with its build error
-            revised = write_graphics(p, words, previous=code, only=set(asked), feedback=asked, note=note)
+            revised = write_graphics(p, words, previous=code, only=set(asked), feedback=asked, note=note, model=code_model)
             shutil.rmtree(trial, ignore_errors=True)
             shutil.copytree(work, trial, symlinks=True, ignore=shutil.ignore_patterns("stills", "out", "qa"))
             source = graphics_file(p, revised)

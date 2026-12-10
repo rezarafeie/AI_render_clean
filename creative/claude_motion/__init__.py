@@ -203,12 +203,19 @@ def step(stage: str, message: str):
         yield
 
 
+import contextvars
+# The model a code call asks for first (a job in «balanced» mode writes code with Sonnet, which Jarvis caches; direction and review stay on the route's first model).
+code_model: contextvars.ContextVar = contextvars.ContextVar("claude_motion_code_model", default=None)
+
+
 @contextmanager
 def _long_call(seconds: float = 900, tokens: int = 32000, effort: str | None = None):
     """A whole film is one long generation: give the call its time, and let ONLY the strong provider answer it (a weaker fallback writes broken films)."""
     from brain.lm_gateway import call_policy
     providers = [p.strip() for p in os.environ.get("CLAUDE_MOTION_PROVIDERS", "jarvis").split(",") if p.strip()]
-    token = call_policy.set({"timeout": seconds, "max_tokens": tokens, "providers": providers, "stream": True, **({"reasoning_effort": effort} if effort else {})})
+    model = code_model.get()
+    token = call_policy.set({"timeout": seconds, "max_tokens": tokens, "providers": providers, "stream": True, **({"reasoning_effort": effort} if effort else {}),
+                             **({"model": model} if model else {})})
     try:
         yield
     finally:
@@ -774,8 +781,14 @@ class _SlowCut(RuntimeError):
 
 
 def _one_ask(guide: str, user: str, tokens: int, split=None, *, tries: int = 2, on_retry=None, on_split=None, seconds: float = 300, label: tuple[str, str] | None = None,
-             effort: str | None = None):
+             effort: str | None = None, model: str | None = None):
     """A code call: tried twice (a 502 on a long call repeats), and when it still fails `split()` (if given) rewrites it as smaller calls."""
+    if model:
+        token = code_model.set(model)
+        try:
+            return _one_ask(guide, user, tokens, split, tries=tries, on_retry=on_retry, on_split=on_split, seconds=seconds, label=label, effort=effort)
+        finally:
+            code_model.reset(token)
     def attempt():
         # A long call the provider cut off after ~4 minutes (a stream error, zero tokens counted) would be cut off again at the same size: split at once instead of
         # sending it twice more (each repeat costs another ~250 s).

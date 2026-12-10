@@ -440,6 +440,9 @@ def complete(route, messages, *, required=None, tokens=None, extra=None, endpoin
     cfg = _with_policy(defaults().get(route))
     if not cfg or not gateway_settings()["enabled"] or (not cfg["enabled"] and not probe):
         raise GatewayError("This AI route is disabled", 503)
+    preferred = (call_policy.get() or {}).get("model")
+    if preferred and not model_override and preferred in cfg["models"]:
+        cfg = {**cfg, "models": [preferred] + [m for m in cfg["models"] if m != preferred]}    # a caller's first choice among the route's own models
     endpoint = endpoint or cfg["endpoint"]
     required = set(required or {endpoint})
     if stream: required.add("streaming")
