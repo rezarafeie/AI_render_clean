@@ -874,7 +874,9 @@ KIT_NAMES = _kit_names()
 
 def art_imports(body: str) -> str:
     """The art header: the lib names the code uses and does not declare itself (an art file that used FONT without importing it failed to build)."""
-    declared = set(re.findall(r"\b(?:const|let|var|function)\s+([A-Za-z_]\w*)", body))
+    # Only what the file itself declares at its top level: a component's own local `const FONT = ...` does not give the other components FONT
+    # (2026-12-11: one illustrator declared FONT inside its component, the import was left out and every other component failed to build).
+    declared = set(re.findall(r"^(?:export\s+)?(?:const|let|var|function)\s+([A-Za-z_]\w*)", body, re.M))
     used = [n for n in KIT_NAMES if n not in declared and re.search(rf"(?<![\w.]){n}\b", body)]
     base = ART_IMPORTS.replace("import {G, GD, GL, INK, MUTED, useT, prog, clamp, easeInOut} from './lib';\n", "")
     return base + (f"import {{{', '.join(used)}}} from './lib';\n" if used else "")
@@ -1097,6 +1099,17 @@ def blame(error: str, film: Film, timeline: dict) -> tuple[bool, list[str]]:
         return False, scenes
     if "art.tsx" in error or re.search(r"\bat (Backdrop|Defs)\b", error):
         return True, []
+    undefined = re.search(r"\b([A-Za-z_]\w*) is not defined", error)
+    if undefined:
+        # Only the parts that use the missing name are rewritten (2026-12-11: one undefined name in the art had the whole film, art and 11 scenes, rewritten).
+        uses = re.compile(rf"(?<![\w.]){re.escape(undefined.group(1))}\b")
+        text = film.code(timeline).scenes_tsx
+        starts = [(m.start(), m.group(1)) for m in re.finditer(r"\bconst\s+S(\d\d)\b", text)]
+        users = [sid for n, (pos, sid) in enumerate(starts)
+                 if sid in ids and uses.search(text[pos:starts[n + 1][0] if n + 1 < len(starts) else len(text)])]
+        in_art = bool(uses.search(film.art or ""))
+        if in_art or users:
+            return in_art, users
     found = re.search(r"Scenes\.tsx:(\d+)", error)
     if found:
         line = int(found.group(1))
