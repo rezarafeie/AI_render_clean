@@ -169,7 +169,8 @@ async def _by_email(session, email: str) -> Optional[UserModel]:
     return await session.scalar(select(UserModel).where(UserModel.email == email))
 
 
-async def _by_phone(session, phone: str, *, verified_only: bool = True) -> Optional[UserModel]:
+async def _by_phone(session, phone: str, *, verified_only: bool = False) -> Optional[UserModel]:
+    """The account that holds this number (a number is unique). An unproven one is proven by the first SMS sign-in."""
     q = select(UserModel).where(UserModel.phone == phone)
     if verified_only:
         q = q.where(UserModel.phone_verified.is_(True))
