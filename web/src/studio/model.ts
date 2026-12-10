@@ -351,7 +351,8 @@ export function buildTimeline({ messages, events, projects, pending, processing,
       items.push({ kind: "question", id: `q-${event.seq}`, question: String(event.data.question || ""), choices: normalizeChoices(event.data.choices, kind), seq: event.seq, style: kind === "talking_style" });
       continue;
     }
-    const renderish = event.type.startsWith("render.") || (["tool.progress", "tool.failed"].includes(event.type) && isRenderStage(event.data.stage));
+    // A cloud render (stage "cloud provisioning", "cloud rendering", …) opens the render card too: its details come from the cloud ledger.
+    const renderish = event.type.startsWith("render.") || (["tool.progress", "tool.failed"].includes(event.type) && (isRenderStage(event.data.stage) || stageKey(event.data.stage).startsWith("cloud ")));
     if (renderish && projectId && projectIds.has(projectId)) {
       if (event.type === 'render.started' && placedRender.has(projectId)) {
         const previous=items.findIndex(item=>item.kind==='render' && item.projectId===projectId);

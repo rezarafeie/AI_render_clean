@@ -759,8 +759,10 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     shutil.copy2(sheet, work / "sheet.jpg")
     check()
 
-    note("render", "دارم ویدیو را رندر می‌کنم")
-    progress(66, "دارم ویدیو را رندر می‌کنم.")
+    note("render", "دارم خروجی نهایی را آماده می‌کنم")
+    # Not the word «رندر» yet: the chat opens its render card on a render stage, and until the cloud render has really started
+    # (its ledger row: provisioning, upload, rendering) that card would have nothing to show.
+    progress(66, "دارم خروجی نهایی را آماده می‌کنم.")
     video_out = work / "out" / "video.mp4"
     if ck.get("rendered") and video_out.is_file():
         note("render", "ویدیوی رندرشده از ساخت قبلی برداشته شد", "done")
