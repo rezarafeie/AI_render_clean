@@ -5,7 +5,6 @@ import { Menu } from "../components/Menu";
 
 export const agentModes = [
   {id: "lite" as const, name: "Lite", hint: "سریع، برای ادیت‌های روزمره"},
-  {id: "medium" as const, name: "Medium", hint: "پیشرفته، کارهای چندمرحله‌ای"},
   {id: "pro" as const, name: "Pro", hint: "قوی‌ترین؛ کندتر و پرهزینه‌تر (آزمایشی)"},
   {id: "claude" as const, name: "Claude", hint: "خودِ Claude، بدون مهارت‌ها، ابزارها و قواعد ادیتورجی‌پی‌تی (آزمایشی)"},
 ];

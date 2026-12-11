@@ -201,13 +201,14 @@ class AgentPreference(BaseModel):
 @router.get("/agent-preferences")
 async def get_agent_preference(request: Request):
     from app.agents.store import preference
-    return {"default_agent_mode": await preference(_user(request))}
+    mode = await preference(_user(request))
+    return {"default_agent_mode": "lite" if mode == "medium" else mode}       # Medium is hidden
 
 
 @router.put("/agent-preferences")
 async def put_agent_preference(request: Request, body: AgentPreference):
     from app.agents.store import preference
-    return {"default_agent_mode": await preference(_user(request), body.default_agent_mode)}
+    return {"default_agent_mode": await preference(_user(request), "lite" if body.default_agent_mode == "medium" else body.default_agent_mode)}
 
 
 class AgentResume(BaseModel):
@@ -458,8 +459,6 @@ Engines:
 - lite: fast and cheap; the studio's fixed flows: editing a talking-head reel from their own footage (cuts, captions, graphics, music), an ad reel from a
   product link, a motion graphic / kinetic typography / explainer from text, a Vox-style documentary, a brand intro, finding clips in a long video,
   dubbing/translation. The right choice whenever the request is one of these, even if long or detailed.
-- medium: multi-step work with a plan the person approves first: check or measure first then make (loudness, silence, clipping, a caption review),
-  search the effect/template library, inspect a link or an earlier project's timeline, several steps in one request.
 - pro: experimental, slow and costly but the most capable: a custom film no fixed flow makes, a look copied closely from a sample, mixing engines,
   an unusual or long project, or after Lite did not manage it.
 - claude: experimental; plain Claude with none of the studio's tools, skills or Persian craft (it installs what it needs and renders by itself). Recommend
@@ -468,7 +467,7 @@ Prefer the cheapest engine that does the job well.
 Return JSON {"steps": ["<2-4 very short Persian lines: what you noticed while reading, e.g. «نوع کار: ریلز تبلیغاتی از لینک محصول»>"],
 "reply": "<what you say to the person, Persian, 1-3 sentences, warm and plain>",
 "question": null or {"text": "<the one question>", "options": ["<2-4 short tappable answers>"]},
-"recommendation": null or {"engine": "lite"|"medium"|"pro"|"claude", "title": "<3-6 word name of the job>", "why": "<one or two sentences>",
+"recommendation": null or {"engine": "lite"|"pro"|"claude", "title": "<3-6 word name of the job>", "why": "<one or two sentences>",
 "prompt": "<the full prompt to send, in the person's language: what to make, length and format if known, style, voice, music; keep every link and fact
 they gave; invent no product facts>", "attach": "<files to attach, else empty>", "tips": ["<up to 3 short tips>"]}}
 Exactly one of question / recommendation is set."""
@@ -491,7 +490,7 @@ async def engine_advice(request: Request, body: EngineAdvice):
     rec = result.get("recommendation") if isinstance(result.get("recommendation"), dict) else None
     if rec:
         engine = str(rec.get("engine") or "lite").lower()
-        rec = {"engine": engine if engine in {"lite", "medium", "pro", "claude"} else "lite", "title": str(rec.get("title") or "")[:80],
+        rec = {"engine": engine if engine in {"lite", "pro", "claude"} else "lite", "title": str(rec.get("title") or "")[:80],
                "why": str(rec.get("why") or "")[:600], "prompt": str(rec.get("prompt") or body.messages[0].content)[:4000],
                "attach": str(rec.get("attach") or "")[:300], "tips": [str(t)[:200] for t in (rec.get("tips") or []) if str(t).strip()][:3]}
         question = None
@@ -656,7 +655,8 @@ async def send_message(request: Request, conversation_id: str, body: MessageCrea
             from app.scheduled_tasks import setup_message
             return await setup_message(conversation, user_key, body.content.strip(), body.attachment_ids)
         saved_mode = (conversation.get("state") or {}).get("agent_mode")
-        chosen = body.agent_mode or (saved_mode if saved_mode in {"medium", "pro", "claude"} else "lite")
+        chosen = body.agent_mode or (saved_mode if saved_mode in {"pro", "claude"} else "lite")
+        if chosen == "medium": chosen = "lite"           # Medium is hidden (2026-12-11): its chats, old clients and scheduled tasks run on Lite
         # «Claude»: Claude itself with nothing of the studio around it (no skills, tools, prompt or rules); it runs in Pro's isolated container,
         # so usage, stop, the live steps and the delivery of what it makes work the same.
         raw = chosen == "claude"
@@ -692,6 +692,8 @@ async def send_message(request: Request, conversation_id: str, body: MessageCrea
                     raise HTTPException(409, "A backend render is active. Stop it explicitly before switching to this device.")
                 await repo.update_project(current_id, user_key, state={**current["state"], "render_target": "browser"})
         preferences = {"agent_mode": chosen}
+        from app import engine_tier
+        engine_tier.remember(conversation_id, chosen)    # Lite chats write films «balanced», Pro / Claude on Opus
         if body.execution_mode: preferences["execution_mode"] = body.execution_mode
         if body.render_target: preferences["render_target"] = body.render_target
         if preferences:

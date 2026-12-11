@@ -16,9 +16,10 @@ const ENGINES: { id: Engine; name: string; tag: string; speed: string; cost: str
   { id: "lite", name: "Lite", tag: "سریع و ارزان، برای کارهای روزمره", speed: "سریع", cost: "کم",
     good: ["تدوین ریلز صحبتی از ویدیوی خودت", "ریلز تبلیغاتی از لینک محصول", "موشن‌گرافیک و تایپوگرافی از یک متن", "مستند به سبک ووکس و اینتروی برند", "پیدا کردن کلیپ از ویدیوی بلند و دوبله"],
     not: "کاری که در هیچ‌کدام از این قالب‌ها جا نشود", sample: "این ویدیوی صحبتی رو برای ریلز تدوین کن، با زیرنویس و موسیقی آروم" },
-  { id: "medium", name: "Medium", tag: "چندمرحله‌ای، با برنامه‌ای که اول تأیید می‌کنی", speed: "متوسط", cost: "متوسط",
+  /* Medium is hidden (2026-12-11): Lite and Pro cover it */
+  /* { id: "medium", name: "Medium", tag: "چندمرحله‌ای، با برنامه‌ای که اول تأیید می‌کنی", speed: "متوسط", cost: "متوسط",
     good: ["اول بسنج، بعد بساز (بلندی صدا، سکوت، اعوجاج)", "بررسی کپشن یا متن قبل از ساخت", "جست‌وجو در کتابخانهٔ افکت‌ها و قالب‌ها", "بررسی لینک یا تایم‌لاین یک پروژهٔ قبلی", "چند کار پشت سر هم در یک درخواست"],
-    not: "یک ریلز ساده که Lite سریع‌تر و ارزان‌تر می‌سازد", sample: "اول بلندی صدای این ویدیو رو بسنج، اگه مشکل داشت درستش کن و بعد ریلز بساز" },
+    not: "یک ریلز ساده که Lite سریع‌تر و ارزان‌تر می‌سازد", sample: "اول بلندی صدای این ویدیو رو بسنج، اگه مشکل داشت درستش کن و بعد ریلز بساز" }, */
   { id: "pro", name: "Pro", tag: "قوی‌ترین؛ کندتر و پرهزینه‌تر (آزمایشی)", speed: "کند", cost: "زیاد",
     good: ["فیلم سفارشی که هیچ قالبی ندارد", "کپی دقیق سبک یک ویدیوی نمونه", "ترکیب چند موتور در یک پروژه", "پروژهٔ بلند یا غیرمعمول", "وقتی Lite از پسش برنیامد"],
     not: "کارهای ساده و تکراری؛ هزینه‌اش چند برابر است", sample: "یه ویدیو دقیقاً با سبک این ریلز نمونه بساز، با عکس‌هایی که می‌فرستم و روایت خودم" },
@@ -124,7 +125,6 @@ export default function EngineGuide() {
       <h2>قاعدهٔ سرانگشتی</h2>
       <ol>
         <li><b>همیشه اول Lite</b> — بیشتر کارها (ریلز، تبلیغ، موشن، دوبله) با Lite سریع و ارزان درست می‌شوند.</li>
-        <li><b>اگر باید اول چیزی بررسی شود یا چند کار پشت سر هم است</b> — Medium.</li>
         <li><b>اگر کار خاص است یا Lite از پسش برنیامد</b> — Pro (کندتر و گران‌تر).</li>
         <li><b>فقط برای مقایسه با خودِ Claude</b> — Claude (بدون ابزارهای استودیو و پرهزینه).</li>
       </ol>
@@ -165,7 +165,7 @@ function AdvisorTurn({ advice, latest, busy, onAnswer, onStart }: { advice: Advi
         <div className="eg-actions">
           <button type="button" className="btn btn-primary" disabled={busy || !prompt.trim()} onClick={() => onStart(rec.engine, rec.title, prompt)}>
             <Icon name="play" size={15}/>{`شروع کار با ${NAME[rec.engine]}`}</button>
-          {latest ? <span className="eg-alt">یا با موتور دیگر: {(["lite", "medium", "pro"] as Engine[]).filter(e => e !== rec.engine).map(e =>
+          {latest ? <span className="eg-alt">یا با موتور دیگر: {(["lite", "pro"] as Engine[]).filter(e => e !== rec.engine).map(e =>
             <button key={e} type="button" className="eg-link" disabled={busy || !prompt.trim()} onClick={() => onStart(e, rec.title, prompt)}>{NAME[e]}</button>)}</span> : null}
         </div>
       </div> : null}

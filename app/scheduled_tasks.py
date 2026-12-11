@@ -318,7 +318,7 @@ async def run_task(user: str, task_id: str, trigger: str = "schedule") -> dict |
                 _mutate(user, task_id, advance_cursor)
             item["sources"] = used
             status, data = await _api(user, "POST", f"/studio/conversations/{item['conversation_id']}/messages",
-                                      {"content": AUTO_NOTE + brief["prompt"], "agent_mode": task.get("engine") or "lite", "attachment_ids": attachment_ids,
+                                      {"content": AUTO_NOTE + brief["prompt"], "agent_mode": "lite" if task.get("engine") in (None, "", "medium") else task.get("engine"), "attachment_ids": attachment_ids,
                                        "execution_mode": "auto", "render_target": "server"})
             if status >= 300:
                 item.update(status="failed", error=_error_text(status, data)); items.append(item); error = item["error"]
@@ -650,7 +650,7 @@ Each turn return strict JSON:
 {"reply": "<your message: what you understood, a suggestion, and AT MOST one question; plain Persian, no markdown headings>",
  "options": [{"label": "<short quick answer>", "detail": "<one line>"}],
  "draft": null or {"name": "...", "instructions": "<complete Persian instruction for each video: type, subject/angle, facts the person gave, tone,
-            length, aspect, brand, call to action, how to use the source file>", "engine": "lite|medium|pro", "per_run": 1-5, "research": true|false,
+            length, aspect, brand, call to action, how to use the source file>", "engine": "lite|pro", "per_run": 1-5, "research": true|false,
             "schedule": {"kind": "hourly|daily|weekdays|weekly|once", "time": "HH:MM", "every_hours": 1-12, "weekday": 0-6 (0 = Saturday), "date": "YYYY-MM-DD or empty"},
             "sources": [...], "source_use": "rotate|all"}}
 - options: 0-4 quick answers ONLY when the question has natural short answers (never for open questions like a topic or a link). The person can always type.

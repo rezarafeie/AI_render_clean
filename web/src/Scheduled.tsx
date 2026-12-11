@@ -69,7 +69,7 @@ const TEMPLATES: { icon: "motion" | "film" | "spark" | "captions" | "globe" | "v
     draft: { name: "نکته‌ی آموزشی روزهای کاری", engine: "lite", per_run: 1, research: false, schedule: { kind: "weekdays", time: "07:00", every_hours: 1, weekday: 0, date: "" },
       instructions: "یک موشن‌گرافیک توضیحی عمودی ۳۵ ثانیه‌ای با نریشن فارسی بساز که یک نکته‌ی کاربردی درباره‌ی [موضوع آموزشی] را ساده توضیح بدهد، با یک مثال واقعی." } },
   { icon: "globe", title: "مرور هفتگی ترندها", text: "پنجشنبه‌ها یک جمع‌بندی ویدیویی از مهم‌ترین اتفاق‌ها و ترندهای هفته در حوزه‌ی شما.",
-    draft: { name: "مرور هفتگی ترندها", engine: "medium", per_run: 1, research: true, schedule: { kind: "weekly", time: "17:00", every_hours: 1, weekday: 5, date: "" },
+    draft: { name: "مرور هفتگی ترندها", engine: "lite", per_run: 1, research: true, schedule: { kind: "weekly", time: "17:00", every_hours: 1, weekday: 5, date: "" },
       instructions: "سه اتفاق یا ترند مهم این هفته در حوزه‌ی [حوزه] را پیدا کن و یک اکسپلینر ووکس عمودی ۷۵ ثانیه‌ای فارسی بساز که هر کدام را کوتاه و دقیق توضیح بدهد، با منابع واقعی." } },
 ];
 
@@ -129,7 +129,7 @@ function TaskForm({ initial, title, onClose, onSaved, onAssist }: { initial: Tas
             placeholder="هر بار چه چیزی ساخته شود؟ نوع ویدیو، موضوع، لحن، طول، قالب و دعوت به اقدام را بنویسید."/>
           <div className="st-instr-bar">
             <label className="st-pick"><Icon name="spark" size={14}/><select value={d.engine} onChange={e => set({ engine: e.target.value as Engine })} aria-label="موتور">
-              <option value="lite">Lite · سریع و ارزان</option><option value="medium">Medium · چندمرحله‌ای</option><option value="pro">Pro · قوی‌ترین</option></select></label>
+              <option value="lite">Lite · سریع و ارزان</option><option value="pro">Pro · قوی‌ترین</option></select></label>
             <label className="st-pick"><Icon name="copy" size={14}/><select value={d.per_run} onChange={e => set({ per_run: +e.target.value })} aria-label="تعداد در هر اجرا">
               {[1, 2, 3, 4, 5].map(n => <option key={n} value={n}>{fa(n)} ویدیو در هر اجرا</option>)}</select></label>
             <label className="st-check"><input type="checkbox" checked={d.research} onChange={e => set({ research: e.target.checked })}/>جست‌وجوی تازه در وب</label>

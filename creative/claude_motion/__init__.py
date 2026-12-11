@@ -209,17 +209,13 @@ code_model: contextvars.ContextVar = contextvars.ContextVar("claude_motion_code_
 
 
 def balanced_model() -> str | None:
-    """«Balanced» mode for the person running this job (user ids in <JOBS_DIR>/claude_balanced, or "*" for everyone): the code of the art and the
-    scenes is written by Sonnet 5.5, which Jarvis caches (Opus is not cached there); direction and review stay on Opus. None = Opus first."""
+    """«Balanced» = the Lite engine (app.engine_tier): the drawn elements and graphics code are written by Sonnet 5.5, which Jarvis caches (Opus is not
+    cached there); direction, scene layout and review stay on Opus. Pro / Claude chats: None = Opus first everywhere."""
     try:
-        from app.config import settings
-        from app.render_cloud.hooks import identity
-        allowed = {x.strip() for x in (Path(settings.JOBS_DIR) / "claude_balanced").read_text().split() if x.strip()}
+        from app import engine_tier
+        return "custom:CLAUDE_SONNET_5_5#jarvis-all-models" if engine_tier.balanced() else None
     except Exception:
         return None
-    who = identity.get()
-    user = str(who[0]) if who and who[0] else ""
-    return "custom:CLAUDE_SONNET_5_5#jarvis-all-models" if ("*" in allowed or (user and user in allowed)) else None
 
 
 @contextmanager

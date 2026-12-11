@@ -396,7 +396,7 @@ function AuthorizedPanel({id}: {id: string}) {
               <h2>دستیار پروژه</h2>
               <label>موتور عامل<select className="input" value={agent} disabled={!preferencesLoaded || savingPreferences}
                 onChange={e => void savePreferences({agent_mode: e.target.value as AgentMode})}>
-                <option value="lite">Lite</option><option value="medium">Medium</option><option value="pro">Pro</option>
+                <option value="lite">Lite</option><option value="pro">Pro</option>
               </select></label>
               <div className="mp-actions">{[
                 ["بازبینی", "پروژهٔ فعلی را بررسی کن و فقط پیشنهادهای اولویت‌دار و قابل اجرا بده."],

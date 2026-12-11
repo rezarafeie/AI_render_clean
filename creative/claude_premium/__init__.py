@@ -653,6 +653,7 @@ def write_props(p: Plan, words: list[dict], names: set[str] | None = None, *, fe
         for g in todo:
             note(f"g-{g.name}", f"دارم گرافیک «{g.name}» را طراحی و کدنویسی می‌کنم", "active", g.what[:500])
     chunks = [todo[i:i + 3] for i in range(0, len(todo), 3)]        # three graphics per call: a whole film's graphics in one reply gets cut off (finish=length)
+    model = cm.balanced_model()                                     # Lite chats: the graphics on Sonnet (cached); Pro: Opus. Read here: pool threads lose the chat
 
     def ask(group: list[Prop]) -> str:
         others = [g.name for g in p.props if g not in group]
@@ -662,7 +663,7 @@ def write_props(p: Plan, words: list[dict], names: set[str] | None = None, *, fe
 
         def split() -> str:                                             # a call that still fails is asked again one graphic at a time
             return "\n\n".join(ask([g]) for g in group)
-        return cm._one_ask(guide, user, 16000, split if len(group) > 1 else None, tries=3, seconds=780,
+        return cm._one_ask(guide, user, 16000, split if len(group) > 1 else None, tries=3, seconds=780, model=model,
                           label=("graphics_code", "دارم گرافیک " + "، ".join("«" + (x.what[:40].strip() if re.search(r"[\u0600-\u06FF]", x.what or "") else x.name.replace("_", " ")) + "»" for x in group) + " را کدنویسی می‌کنم."))
 
     def one(group: list[Prop]) -> dict[str, str]:
