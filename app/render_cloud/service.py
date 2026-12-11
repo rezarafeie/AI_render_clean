@@ -449,7 +449,8 @@ def _render_prepared(project: Path, output: Path, *, user, project_id, engine,
                 return False
             if isinstance(failure, WorkerStartupTimeout) and config.enable_local_fallback and config.override == 'auto':
                 ledger.finish(spec.job_id, spec.user_id, 'failed', 'worker_stalled' if isinstance(failure, WorkerStalled) else 'worker_startup_timeout')      # the pod is deleted by the reconcile below; nothing else bills
-                will_retry = bool(getattr(_STATE, 'retry_allowed', False)) and not isinstance(failure, WorkerStalled)
+                # A Pod that started and then went silent (2026-12-11: a jump cut stalled at 0% after 3 minutes) also gets one fresh Pod before the server renders it.
+                will_retry = bool(getattr(_STATE, 'retry_allowed', False))
                 _STATE.timed_out = will_retry
                 nxt = None
                 if chosen_dc and not isinstance(failure, WorkerStalled):      # only a Pod that never reported blames its data center; a hung render does not
