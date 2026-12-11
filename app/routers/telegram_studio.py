@@ -400,10 +400,12 @@ async def _send_file(token, chat, path, kind):
     raise HTTPException(502, "ارسال فایل به تلگرام انجام نشد.")
 
 
-async def _send_output_file(db, token, chat, conversation, owner, path, size, title, identity, *, link_only=False):
-    """Use a file message when possible and a scoped download when Telegram cannot accept it."""
+async def _send_output_file(db, token, chat, conversation, owner, path, size, title, identity, *, link_only=False, caption=None, guard=None):
+    """Use a file message when possible and a scoped download when Telegram cannot accept it. `caption` replaces the default text; `guard` is
+    the account the chat must still be linked to (the owner by default; the administrator for the admin output feed)."""
     base = _config()[2]
-    caption = f"خروجی «{title.strip()[:120]}» آماده شد." if title.strip() else "خروجی ویدیو آماده شد."
+    guard = guard or owner
+    caption = caption or (f"خروجی «{title.strip()[:120]}» آماده شد." if title.strip() else "خروجی ویدیو آماده شد.")
     kind = "video" if path.suffix.lower() == ".mp4" else "document"
     ticket = await _media_url(db, path, kind, owner=owner, ttl=24 * 3600)
     studio_button = [{"text": "باز کردن در Studio", "web_app": {"url": base + "/studio/" + conversation}}]
@@ -417,7 +419,7 @@ async def _send_output_file(db, token, chat, conversation, owner, path, size, ti
                                              "randomId": str(secrets.randbits(62) + 1), "session": None}
         async with httpx.AsyncClient(timeout=65) as client:
             while True:
-                if await db.get(PREFIX + f"tg:{chat}") != owner:
+                if await db.get(PREFIX + f"tg:{chat}") != guard:
                     raise HTTPException(403, "Telegram account disconnected")
                 response = await client.post(destination, headers=_relay_headers(), json={
                     **state, "chatId": str(chat), "size": size, "source": ticket, "name": path.name[:200],

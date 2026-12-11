@@ -195,6 +195,127 @@ async def _send_pending(db, tg, token, identifier):
         log.warning("Telegram output delivery pending (%s)", type(error).__name__)
 
 
+# ── the administrators' feed: every output of every user, to the administrators' own linked Telegram chats ─────────────────────
+
+def _admins() -> list[str]:
+    from app.config import settings
+    return [x.strip() for x in str(getattr(settings, "AI_ADMIN_USER_IDS", "") or "").split(",") if x.strip()]
+
+
+async def _collect_admin(db, prefix: str) -> None:
+    """Every output event (any user, linked to Telegram or not) is queued once for the administrators' feed; its own watermark, so the
+    users' own delivery is untouched. Starts at the newest event: nothing from before the feed existed is sent."""
+    from sqlalchemy import func, select
+    from app.models import StudioConversation, StudioEvent
+    from app.studio_store import AsyncSessionLocal, DB_AVAILABLE
+
+    if not DB_AVAILABLE or not _admins():
+        return
+    watermark = prefix + "adminfeed:watermark"
+    async with db.lock(prefix + "adminfeed:collect", timeout=30, blocking_timeout=0):
+        cursor = await db.get(watermark)
+        async with AsyncSessionLocal() as session:
+            if cursor is None:
+                cursor = await session.scalar(select(func.coalesce(func.max(StudioEvent.id), 0)))
+                await db.set(watermark, cursor)
+                return
+            rows = (await session.execute(select(StudioEvent.id, StudioEvent.conversation_id, StudioEvent.event_type,
+                                                 StudioEvent.data, StudioConversation.user_key)
+                .join(StudioConversation, StudioConversation.id == StudioEvent.conversation_id)
+                .where(StudioEvent.id > int(cursor), StudioEvent.event_type.in_(EVENTS))
+                .order_by(StudioEvent.id).limit(80))).all()
+        for identifier, conversation, kind, data, owner in rows:
+            async with db.pipeline(transaction=True) as pipe:
+                pipe.set(prefix + f"adminfeed:event:{identifier}", json.dumps([conversation, kind, data or {}, str(owner)]), nx=True, ex=HISTORY_SECONDS)
+                pipe.zadd(prefix + "adminfeed", {str(identifier): time.time()}, nx=True)
+                pipe.set(watermark, identifier)
+                await pipe.execute()
+
+
+def _number(value: int) -> str:
+    return f"{int(value):,}"
+
+
+async def _admin_caption(db, prefix: str, conversation: str, owner: str, kind: str, data: dict, title: str) -> str:
+    """Whose output it is, which chat, and what it cost: tokens and credits since this chat's previous output in the feed, and the chat's total."""
+    from sqlalchemy import func, select
+    from app.models import CreditLedger, StudioConversation, UserModel
+    from app.studio_store import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as session:
+        user = await session.get(UserModel, int(owner)) if str(owner).isdigit() else None
+        chat = await session.get(StudioConversation, conversation)
+        since = int(await db.get(prefix + f"adminfeed:ledger:{conversation}") or 0)
+        columns = (func.coalesce(func.sum(CreditLedger.input_tokens), 0), func.coalesce(func.sum(CreditLedger.output_tokens), 0),
+                   func.coalesce(func.sum(CreditLedger.cache_tokens), 0), func.coalesce(-func.sum(CreditLedger.amount), 0),
+                   func.coalesce(func.max(CreditLedger.id), 0))
+        base = select(*columns).where(CreditLedger.conversation_id == conversation, CreditLedger.kind == "usage")
+        new_in, new_out, new_cache, new_credits, last = (await session.execute(base.where(CreditLedger.id > since))).one()
+        all_in, all_out, all_cache, all_credits, _ = (await session.execute(base)).one()
+    if last:
+        await db.set(prefix + f"adminfeed:ledger:{conversation}", int(last), ex=90 * 86400)
+    who = (user.name or "").strip() if user else ""
+    contact = (user.phone or user.email or "") if user else ""
+    engine = {"pro.output": "Pro / Claude", "motion.completed": "موشن", "render.completed": "رندر"}.get(kind, kind)
+    lines = [f"📦 خروجی جدید ({engine})",
+             f"👤 {who or 'کاربر'} — {contact} (#{owner})".replace(" —  (", " ("),
+             f"💬 {(chat.title if chat else '')[:80]}"]
+    if title.strip():
+        lines.append(f"🎬 {title.strip()[:80]}")
+    lines.append(f"🔢 از خروجی قبلی: {_number(new_in + new_out + new_cache)} توکن (ورودی {_number(new_in)}، خروجی {_number(new_out)}، کش {_number(new_cache)})"
+                 f" — {_number(new_credits)} اعتبار")
+    lines.append(f"Σ کل این چت: {_number(all_in + all_out + all_cache)} توکن — {_number(all_credits)} اعتبار")
+    return "\n".join(lines)[:1000]
+
+
+async def _send_admin(db, tg, token, identifier):
+    from redis.exceptions import LockError
+    from app import media_archive
+
+    prefix = tg.PREFIX
+    queue = prefix + "adminfeed"
+    item = prefix + f"adminfeed:event:{identifier}"
+    try:
+        async with _delivery_lock(db, item + ":lock"):
+            await db.zadd(queue, {identifier: time.time() + 90}, xx=True)
+            raw = await db.get(item)
+            if raw:
+                conversation, kind, data, owner = json.loads(raw)
+                try:
+                    output = await _output(conversation, owner, kind, data)
+                except KeyError:
+                    output = None
+                if output:
+                    path, title = output
+                    attempts = int(await db.get(item + ":failures") or 0)
+                    caption = await db.get(item + ":caption")
+                    if not caption:
+                        caption = await _admin_caption(db, prefix, conversation, owner, kind, data, title)
+                        await db.set(item + ":caption", caption, ex=HISTORY_SECONDS)
+                    size, modified = media_archive.media_size_time(path, owner)
+                    identity = hashlib.sha256(f"admin:{path.resolve()}:{size}:{modified}".encode()).hexdigest()
+                    for admin in _admins():
+                        chat = await db.get(prefix + "user:" + admin)
+                        sent = prefix + f"adminfeed:sent:{identity}:{chat}"
+                        if not chat or await db.get(prefix + "tg:" + chat) != admin or await db.exists(sent):
+                            continue
+                        await tg._send_output_file(db, token, int(chat), conversation, owner, path, size, title, identity,
+                                                   link_only=attempts >= 3, caption=caption, guard=admin)
+                        await db.set(sent, "1", ex=HISTORY_SECONDS * 4)
+            await db.zrem(queue, identifier)
+            await db.delete(item, item + ":failures", item + ":caption")
+    except LockError:
+        pass
+    except Exception as error:
+        async with db.pipeline(transaction=True) as pipe:
+            pipe.incr(item + ":failures")
+            pipe.expire(item + ":failures", HISTORY_SECONDS)
+            await pipe.execute()
+        if int(await db.get(item + ":failures") or 0) > 8:
+            await db.zrem(queue, identifier)           # a file that cannot be sent at all is not retried forever
+        log.warning("Telegram admin feed pending (%s)", type(error).__name__)
+
+
 async def delivery_loop():
     from app.routers import telegram_studio as tg
     from redis.exceptions import LockError
@@ -233,6 +354,20 @@ async def delivery_loop():
                     log.warning("Telegram render synchronization: %s", type(error).__name__)
                 await asyncio.sleep(20)
 
+        async def admin_feed():
+            while True:
+                try:
+                    async with tg.storage() as db:
+                        await _collect_admin(db, tg.PREFIX)
+                        batch = await db.zrangebyscore(tg.PREFIX + "adminfeed", 0, time.time(), start=0, num=2)
+                        await asyncio.gather(*(_send_admin(db, tg, token, identifier) for identifier in batch))
+                except LockError:
+                    pass
+                except Exception as error:
+                    log.warning("Telegram admin feed: %s", type(error).__name__)
+                await asyncio.sleep(4)
+
+        tasks.create_task(admin_feed())
         tasks.create_task(synchronize())
         tasks.create_task(collect())
         tasks.create_task(deliver())

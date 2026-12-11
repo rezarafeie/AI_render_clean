@@ -1,7 +1,7 @@
 import React from "react";
 import AudioPlayer from "./AudioPlayer";
-import { api, StudioConversation, StudioEvent, StudioProject } from "../api";
-import { useAuthenticatedMediaUrl } from "../AuthenticatedMedia";
+import { api, authFetch, StudioConversation, StudioEvent, StudioProject } from "../api";
+import { AuthenticatedMedia, useAuthenticatedMediaUrl } from "../AuthenticatedMedia";
 import { Icon } from "../components/Icon";
 import { ActivityBlock, ThinkingRow } from "./Activity";
 import { RenderCard } from "./RenderCard";
@@ -16,20 +16,25 @@ import { messageClock } from "../format";
 
 export interface LocalFileInfo { name: string; type: string; url: string }
 
-/** Lazy preview for an attachment we only know by id: nothing downloads until asked. */
+/** Lazy preview for an attachment we only know by id: nothing downloads until asked. Its kind comes from a HEAD request (no body), and a video
+ * streams by ranges through the read-only media cookie (StreamingVideo): a 170 MB render on a phone shows its first frame at once instead of
+ * waiting for the whole file to download into memory (which never finished on mobile). Pictures and audio are small and keep the blob path. */
 function RemoteAttachment({ conversationId, id, index, autoOpen, frame }: { conversationId: string; id: string; index: number; autoOpen?: boolean; frame?: boolean }) {
   const [open, setOpen] = React.useState(Boolean(autoOpen));
-  const url = useAuthenticatedMediaUrl(open ? api.studioAttachmentUrl(conversationId, id) : undefined);
+  const raw = api.studioAttachmentUrl(conversationId, id);
   const [kind, setKind] = React.useState<"image" | "video" | "audio" | "">("");
   React.useEffect(() => {
-    if (!url) return;
+    if (!open) return;
     let active = true;
-    void fetch(url).then(r => r.blob()).then(blob => { if (active) setKind(blob.type.startsWith("image/") ? "image" : blob.type.startsWith("audio/") ? "audio" : "video"); }).catch(() => active && setKind("video"));
+    void authFetch(raw, { method: "HEAD" }).then(r => { const type = r.headers.get("content-type") || "";
+      if (active) setKind(type.startsWith("image/") ? "image" : type.startsWith("audio/") ? "audio" : "video"); }).catch(() => active && setKind("video"));
     return () => { active = false; };
-  }, [url]);
+  }, [open, raw]);
+  const url = useAuthenticatedMediaUrl(open && kind && kind !== "video" ? raw : undefined);
   if (!open) return <button className="attach-chip attach-button" onClick={() => setOpen(true)}><span className="attach-icon"><Icon name="paperclip" size={16}/></span><span className="attach-meta"><b>Attachment {index + 1}</b><small>Tap to preview</small></span></button>;
+  if (kind === "video") return <div className="attach-preview"><AuthenticatedMedia as="video" src={raw} controls/></div>;
   if (!url || !kind) return <div className="attach-chip"><span className="spinner"/><span className="attach-meta"><small>Loading preview…</small></span></div>;
-  return <div className="attach-preview">{kind === "image" ? <ImagePreview src={url} alt={`Attachment ${index + 1}`} frame={frame}/> : kind === "audio" ? <AudioPlayer src={url} authenticated={false} title="صدا"/> : <video src={url} controls playsInline preload="metadata"/>}</div>;
+  return <div className="attach-preview">{kind === "image" ? <ImagePreview src={url} alt={`Attachment ${index + 1}`} frame={frame}/> : <AudioPlayer src={url} authenticated={false} title="صدا"/>}</div>;
 }
 
 function Attachments({ conversationId, ids, local, autoOpen, frame }: { conversationId?: string; ids: string[]; local?: LocalFileInfo[]; autoOpen?: boolean;
