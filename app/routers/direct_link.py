@@ -345,32 +345,135 @@ async def media(name: str):
 
 # ── AI suggestion ───────────────────────────────────────────────────────────
 
-SUGGEST = """You write the Instagram post for a video that EditorGPT just made, for an Iranian creator or business, in Persian.
-From what the chat asked for and made, write:
-- title: 3-7 word name of the video (Persian), at most 100 characters.
-- caption: a natural, engaging Instagram caption in Persian, 2-6 short lines, a clear call to comment the keyword when a free resource fits,
-  then 3-6 relevant Persian hashtags on the last line. At most 1500 characters. No made-up facts, prices or promises the chat did not give.
-- keyword: ONE short Persian word (no spaces, at most 20 characters) people comment to get the DM, tied to the video's topic.
-- promise: what they get in the DM, 2-5 words (Persian), at most 60 characters, e.g. «چک‌لیست تدوین».
-- message: the DM they receive, Persian, warm, 1-3 short lines, may start with «سلام {{first_name}}», at most 400 characters.
-- public_replies: 2 or 3 short public replies under the comment (Persian, with one emoji each), e.g. «دایرکتت رو چک کن 🌸».
-Return JSON {"title": "", "caption": "", "keyword": "", "promise": "", "message": "", "public_replies": []}."""
+SUGGEST = """You write the Instagram post for a video that EditorGPT just made, for an Iranian creator or business, in Persian. You also decide whether
+a «comment a keyword → get a DM» automation fits, and if it does you write it. DirectGPT runs that automation: whoever comments the keyword (or sends it
+by DM) gets your message. Follow these rules exactly.
+
+TONE AND WRITING (everything you write)
+- One tone everywhere: polite conversational Persian («می‌خوای»، «رو»، «برات»). Never mix in formal forms («است»، «چیست»، «می‌مانی»).
+- Correct half-spaces (ZWNJ): «می‌شوی»، «منظم‌تری»، «پیام‌هات»، «کسب‌وکار».
+- At most one emoji per sentence and at most 4 in a whole text.
+
+CAPTION
+1. Line 1 is the hook: one sentence that makes the viewer stop.
+2. One or two lines of real value from the video's subject. NEVER talk about how the video was made (no «موشن‌گرافی»، «نریشن»، «با صدای خودم»،
+   «خلاقانه»), no self-praise.
+3. When there is a smart DM: exactly ONE call to action on its own line, saying exactly what they get:
+   «برای [the exact thing], کلمهٔ «[keyword]» رو کامنت کن تا برات دایرکت کنم 👇». No «نظرت چیه؟» / «برامون بنویس» anywhere in the caption.
+   When there is no smart DM: you may end with one short question that invites comments.
+4. Last line: 3 to 6 hashtags about the AUDIENCE and topic, never about production technique (no #موشن_گرافی، #تدوین_ویدیو unless the topic is editing).
+5. At most 1500 characters. No facts, prices, offers or links the material does not give.
+
+SMART DM — only if you can really deliver something
+- Promise only what you deliver: either the full content INSIDE the message (a checklist, 3-7 tips, a short plan, a table, a formula drawn from the
+  video's subject), or a link button — and a link button ONLY with a real https URL that appears in the material below. Never invent a URL.
+- If you cannot deliver real content, set "smart": false and leave keyword, promise, message, public_replies empty.
+- keyword: ONE word, no space, no half-space (ZWNJ), no punctuation or emoji, 2 to 8 letters, tied to the topic and easy to type («نظم»، «کالری»،
+  «پرداخت»، «برنامه»). Not vague («مرز»، «بله») and not a word people write anyway («عالی»، «مرسی»، «لایک»). It must appear in the caption
+  exactly as «keyword».
+- promise: a short exact phrase of what they get, e.g. «چک‌لیست ۵ مرحله‌ای پرداخت بین‌المللی» (at most 70 characters).
+- message: starts with «سلام {{first_name}} 👋», then straight to it: «اینم [promise] که گفتم:», a blank line, then the content — every list item on
+  its OWN line (\n), at most 7 items — then one next step (a short question that opens a conversation, or the link button). Never «ممنون که کامنت
+  گذاشتی» or anything assuming they commented (they may have sent the word by DM). At most 900 characters.
+- message2: empty unless there is a genuinely different related follow-up offer for a few hours later.
+- button: null, or {"type": "link", "label": "<at most 20 characters>", "url": "<a real https URL from the material>"}.
+- public_replies: 3 to 5 public replies under the comment, completely different in structure (not the same sentence with another emoji), each
+  pointing at the video's topic, no links or numbers, e.g. for «کالری»: «فرستادم 🥗 جدول مقایسه تو دایرکتته» / «رفت برات! ردیف آخر جدول رو
+  حتماً ببین» / «دایرکت رو باز کن، ۵ تا جایگزین منتظرته».
+- follow_gate: true for a valuable gift (a full table, a plan, a PDF, a discount code), false for a simple informational answer.
+
+Return JSON {"title": "<3-7 word Persian name of the video>", "caption": "", "smart": true|false, "keyword": "", "promise": "", "message": "",
+"message2": "", "button": null, "public_replies": [], "follow_gate": false}."""
+
+ZWNJ = "‌"
 
 
-async def _context(user: str, cid: str, title: str) -> str:
+def _spoken(video: Path) -> str:
+    """What the video actually says: the motion film's summary and narration lines, or the talking reel's transcript (found next to the output)."""
+    for folder in list(video.parents)[:5]:
+        try:
+            film = folder / "claude_motion.json"
+            if film.is_file():
+                direction = json.loads(film.read_text(encoding="utf-8")).get("direction") or {}
+                lines = [str(b.get("line") or "") for b in (direction.get("beats") or []) if isinstance(b, dict)]
+                return ("Summary: " + str(direction.get("summary") or "") + "\nNarration:\n" + "\n".join(l for l in lines if l))[:5000]
+            transcript = folder / "transcript.json"
+            if transcript.is_file():
+                value = json.loads(transcript.read_text(encoding="utf-8"))
+                text = " ".join(str(x.get("text") or "") for x in (value.get("sentences") or value.get("segments") or []) if isinstance(x, dict)) \
+                    or str(value.get("text") or "")
+                if text.strip():
+                    return "What the speaker says:\n" + text[:5000]
+        except Exception:
+            continue
+    return ""
+
+
+async def _context(user: str, cid: str, title: str, video: Path) -> str:
     from app.studio_store import repo
     parts = [f"Video title: {title}"] if title else []
+    spoken = await asyncio.to_thread(_spoken, video)
+    if spoken:
+        parts.append(spoken)
     if cid:
         try:
             conversation = await repo.get_conversation(cid, user)
             parts.append("Chat title: " + str(conversation.get("title") or ""))
             messages = conversation.get("messages") or []
             asks = [m["content"] for m in messages if m.get("role") == "user" and m.get("content")][-4:]
-            said = [m["content"] for m in messages if m.get("role") == "assistant" and m.get("content")][-2:]
-            parts += ["The person asked: " + a[:1200] for a in asks] + ["EditorGPT replied: " + s[:800] for s in said]
+            parts += ["The person asked: " + a[:1500] for a in asks]
         except Exception:
             pass
     return "\n\n".join(parts) or "A short video made with EditorGPT."
+
+
+_COMMON = {"عالی", "مرسی", "لایک", "بله", "آره", "ممنون", "خوب", "مرز"}
+
+
+def _check(v: dict) -> tuple[dict, list[str]]:
+    """Normalize the suggestion and list what breaks the rules (the guide's pre-send checklist)."""
+    problems: list[str] = []
+    caption = str(v.get("caption") or "").strip()
+    if not v.get("smart"):
+        return {**v, "caption": caption, "keyword": "", "promise": "", "message": "", "message2": "", "button": None, "public_replies": []}, problems
+    raw = str(v.get("keyword") or "").strip()
+    keyword = re.sub(r"[\s‌‍«»\"'.,،!؟?#:;()\-_]", "", raw)
+    if raw and raw != keyword and f"«{raw}»" in caption:
+        caption = caption.replace(f"«{raw}»", f"«{keyword}»")          # «بدون‌مرز» in the caption, بدونمرز as the word: make them one
+    letters = re.sub(r"[^\w]", "", keyword)
+    if not (2 <= len(letters) <= 8) or len(letters) != len(keyword):
+        problems.append("keyword must be one word of 2-8 letters with no space, half-space, punctuation or emoji")
+    if keyword in _COMMON:
+        problems.append(f"keyword «{keyword}» is vague or a word people comment anyway; choose a topic word")
+    if f"«{keyword}»" not in caption:
+        problems.append(f"the caption must contain the keyword exactly as «{keyword}» in its one call to action")
+    if len(re.findall(r"کامنت کن", caption)) > 1:
+        problems.append("the caption has more than one call to action")
+    if re.search(r"نظرت(ون)? چیه|نظر تو چیست|برامون بنویس|برای ما بنویس", caption):
+        problems.append("remove «نظرت چیه / برامون بنویس»: only the keyword call to action")
+    message = str(v.get("message") or "").strip()
+    promise = str(v.get("promise") or "").strip()
+    button = v.get("button") if isinstance(v.get("button"), dict) else None
+    if button and not (str(button.get("url") or "").startswith("https://") and str(button.get("label") or "").strip()):
+        button = None
+    if not promise:
+        problems.append("promise is empty")
+    if len(message) > 900:
+        problems.append("message is longer than 900 characters")
+    if re.search(r"کامنت (گذاشتی|گذاشتید|کردی)|ممنون که کامنت", message):
+        problems.append("the message must not assume they commented (they may have sent the word by DM)")
+    body = [l for l in message.splitlines() if l.strip()]
+    if not button and len(body) < 4:
+        problems.append("the message must deliver the promised content itself (list items, each on its own line) or carry a real link button")
+    if any(sum(l.count(m) for m in ("✅", "✓", "•", "☑")) > 1 for l in body):
+        problems.append("every list item on its own line")
+    replies = [str(r).strip() for r in (v.get("public_replies") or []) if str(r).strip()]
+    stems = {re.sub(r"[^\w\s]", "", r).replace(ZWNJ, "").strip() for r in replies}
+    if len(replies) < 3 or len(stems) < len(replies):
+        problems.append("public_replies needs 3-5 replies that differ in structure")
+    out = {**v, "caption": caption, "keyword": keyword, "promise": promise[:80], "message": message[:1000],
+           "message2": str(v.get("message2") or "").strip()[:1000], "button": button, "public_replies": replies[:5], "follow_gate": bool(v.get("follow_gate"))}
+    return out, problems
 
 
 class Suggest(BaseModel):
@@ -379,19 +482,32 @@ class Suggest(BaseModel):
 
 @router.post("/suggest")
 async def suggest(request: Request, body: Suggest):
+    """Caption + smart comment / DM, written by the rules of DirectGPT's guide and checked before it is returned: a suggestion that still breaks a
+    rule after two corrections drops its smart DM (a caption alone is better than a DM that promises nothing)."""
     user = _user(request)
-    _, title, cid = await _resolve(user, body.source)
+    video, title, cid = await _resolve(user, body.source)
     from brain.llm import gateway_json
-    try:
-        result, _ = await asyncio.to_thread(gateway_json, SUGGEST, await _context(user, cid, title), "engine_advisor", 1500)
-    except Exception:
-        log.warning("direct suggestion failed", exc_info=True)
-        result = {}
-    result = result if isinstance(result, dict) else {}
-    keyword = re.sub(r"\s+", "", str(result.get("keyword") or ""))[:40]
-    return {"title": str(result.get("title") or title or "")[:120], "caption": str(result.get("caption") or "")[:2200], "keyword": keyword,
-            "promise": str(result.get("promise") or "")[:80], "message": str(result.get("message") or "")[:1000],
-            "public_replies": [str(r)[:200] for r in (result.get("public_replies") or []) if str(r).strip()][:5]}
+    context = await _context(user, cid, title, video)
+    value, problems = {}, ["no answer"]
+    for attempt in range(3):
+        prompt = context if attempt == 0 else (context + "\n\nYOUR PREVIOUS ANSWER:\n" + json.dumps(value, ensure_ascii=False)
+                                                + "\n\nFIX THESE RULE BREAKS and return the complete JSON again:\n- " + "\n- ".join(problems))
+        try:
+            result, _ = await asyncio.to_thread(gateway_json, SUGGEST, prompt, "engine_advisor", 2500)
+        except Exception:
+            log.warning("direct suggestion failed", exc_info=True)
+            continue
+        value, problems = _check(result if isinstance(result, dict) else {})
+        if not problems:
+            break
+    if problems and value:
+        log.info("direct suggestion: smart DM dropped after corrections: %s", problems)
+        value, _ = _check({**value, "smart": False, "caption": re.sub(r"\n[^\n]*کامنت کن[^\n]*", "", str(value.get("caption") or ""))})
+    smart = bool(value.get("keyword"))
+    return {"title": str(value.get("title") or title or "")[:120], "caption": str(value.get("caption") or "")[:2200], "smart": smart,
+            "keyword": value.get("keyword") or "", "promise": value.get("promise") or "", "message": value.get("message") or "",
+            "message2": value.get("message2") or "", "button": value.get("button"), "public_replies": value.get("public_replies") or [],
+            "follow_gate": bool(value.get("follow_gate")) if smart else False}
 
 
 # ── publishing ──────────────────────────────────────────────────────────────
@@ -460,7 +576,7 @@ async def handoff(request: Request, body: Handoff):
                      "title": (body.title or title or "")[:120]}
     if body.caption.strip(): payload["caption"] = body.caption.strip()[:2200]
     if body.inbox_id: payload["inbox_id"] = str(body.inbox_id)
-    suggestion = _dm(body.suggestion, full=False)
+    suggestion = _dm(body.suggestion, full=True)
     if suggestion and payload["content_type"] == "reel": payload["suggestion"] = suggestion
     value = await _call(user, "POST", "/link/v1/handoffs", json_body=payload, headers={"Idempotency-Key": _key("handoff", path, body.caption, body.inbox_id or "")},
                         fallback="فرستادن ویدیو به دایرکت جی‌پی‌تی انجام نشد.")

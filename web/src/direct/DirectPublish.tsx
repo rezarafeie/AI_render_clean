@@ -145,6 +145,8 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     setSuggestStart(Date.now());
     api.directSuggest(source).then(value => {
       setSuggestion(value); setCaption(c => c || value.caption); setKeyword(k => k || value.keyword); setDm(m => m || value.message); setPromise(p => p || value.promise);
+      setSmart(!!value.keyword); setFollow(!!value.follow_gate);
+      if (value.button?.url) { setButton("link"); setUrl(value.button.url); setLabel(value.button.label); }
     }).catch(() => setSuggestion({ title: "", caption: "", keyword: "", promise: "", message: "", public_replies: [] }));
   }, [status, source]);
 
@@ -174,7 +176,8 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     const sending = window.setTimeout(() => setHandoffStep(2), 900);
     try {
       const value = await api.directHandoff({ source, caption: caption || suggestion?.caption || "", title: suggestion?.title || "", inbox_id: page || undefined,
-        suggestion: (keyword || suggestion?.keyword) ? { keyword: keyword || suggestion?.keyword, message: dm || suggestion?.message || "", public_replies: suggestion?.public_replies || [], follow_gate: false } : undefined });
+        suggestion: suggestion?.keyword ? { keyword: suggestion.keyword, message: suggestion.message, message2: suggestion.message2 || "", promise: suggestion.promise,
+          public_replies: suggestion.public_replies, follow_gate: !!suggestion.follow_gate, button: suggestion.button || undefined } : undefined });
       window.clearTimeout(sending); setHandoffStep(3);
       if (value.open_url) { if (tab) tab.location.href = value.open_url; else window.open(value.open_url, "_blank"); }
       else tab?.close();
@@ -199,6 +202,8 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     if (later) { const at = publishAt(); if (at && new Date(at).getTime() < Date.now() + 2 * 60000) return "زمان انتشار باید در آینده باشد."; }
     if (kind === "reel" && smart) {
       if (!keyword.trim() || /\s/.test(keyword.trim())) return "کلمهٔ کلیدی باید یک کلمه باشد.";
+      if (/\u200c/.test(keyword)) return "کلمهٔ کلیدی نباید نیم‌فاصله داشته باشد.";
+      if (!caption.includes(`«${keyword.trim()}»`)) return `کلمهٔ «${keyword.trim()}» باید عیناً در کپشن بیاید تا کامنت‌ها جواب بگیرند.`;
       if (!dm.trim()) return "متن پیام دایرکت را بنویسید.";
       if (button === "link" && (!/^https:\/\//.test(url) || !label.trim())) return "برای دکمهٔ لینک، آدرس https و متن دکمه لازم است.";
       if (button === "flow" && (!flow || !label.trim())) return "برای دکمهٔ مسیر، مسیر و متن دکمه را انتخاب کنید.";
@@ -209,7 +214,7 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     if (invalid) { setError(invalid); return; }
     setBusy("post"); setError("");
     try {
-      const smartDm = kind === "reel" && smart ? { keyword: keyword.trim(), message: dm.trim(), promise: promise.trim(), public_replies: suggestion?.public_replies || [], follow_gate: follow,
+      const smartDm = kind === "reel" && smart ? { keyword: keyword.trim(), message: dm.trim(), message2: suggestion?.message2 || "", promise: promise.trim(), public_replies: suggestion?.public_replies || [], follow_gate: follow,
         button: button === "link" ? { type: "link", url, label: label.trim() } : button === "flow" ? { type: "flow", flow_id: flow, label: label.trim() } : undefined } : undefined;
       setJob(await api.directPost({ source, inbox_id: page, content_type: kind, caption, title: suggestion?.title || "", publish_at: publishAt(), smart_dm: smartDm }));
     } catch (e) { setError(clean(e)); } finally { setBusy(""); }
@@ -248,10 +253,11 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
         { at: 0, text: "خواندن درخواست و محتوای ویدیو" },
         { at: 2.5, text: "نوشتن کپشن و هشتگ‌ها" },
         { at: 7, text: "پیشنهاد کلمهٔ کلیدی و پیام دایرکت" },
-        { at: 12, text: "مرتب کردن پیشنهادها" },
+        { at: 11, text: "بررسی با چک‌لیست: کلمهٔ کلیدی، وعده، لحن و نیم‌فاصله" },
+        { at: 20, text: "اصلاح موارد ردشده و نوشتن دوباره" },
       ];
       const sendingSteps = ["آماده‌سازی لینک امن ویدیو", "فرستادن ویدیو و کپشن به دایرکت جی‌پی‌تی", "باز کردن صفحهٔ انتشار در تب جدید"];
-      const writePercent = suggestion ? 100 : Math.min(92, Math.round(92 * (1 - Math.exp(-elapsed / 7))));
+      const writePercent = suggestion ? 100 : Math.min(92, Math.round(92 * (1 - Math.exp(-elapsed / 12))));
       const current = writing.filter(w => elapsed >= w.at).length - 1;
       const sendingNow = busy === "handoff";
       return <div className="dp-main">
@@ -263,10 +269,11 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
           <ol className="dp-steps">{(sendingNow ? sendingSteps.map((text, n) => ({ text, state: n + 1 < handoffStep ? "done" : n + 1 === handoffStep ? "active" : "todo" }))
             : writing.map((w, n) => ({ text: w.text, state: n < current ? "done" : n === current ? "active" : "todo" }))).map(step =>
             <li key={step.text} data-state={step.state}><span aria-hidden="true">{step.state === "done" ? "✓" : step.state === "active" ? <span className="spinner dp-spin"/> : "•"}</span>{step.text}</li>)}</ol>
-          {!sendingNow && elapsed > 20 ? <small className="set-hint">کمی بیشتر از معمول طول کشیده؛ هنوز در حال نوشتن است.</small> : null}
+          {!sendingNow && elapsed > 40 ? <small className="set-hint">کمی بیشتر از معمول طول کشیده؛ هنوز در حال نوشتن است.</small> : null}
         </div> : <div className="dp-ready">
           <div className="dp-ready-head"><b>پست آماده است</b><small>در دایرکت جی‌پی‌تی همه را می‌توانی ویرایش کنی.</small></div>
           {suggestion.caption ? <p className="dp-caption bidi" dir="auto">{suggestion.caption}</p> : null}
+          {!suggestion.keyword ? <p className="dp-dm">برای این ویدیو چیز مشخصی برای فرستادن در دایرکت پیدا نشد، پس فقط کپشن آماده شد. در دایرکت جی‌پی‌تی می‌توانی دایرکت هوشمند هم بسازی.</p> : null}
           {suggestion.keyword ? <p className="dp-dm">دایرکت هوشمند: هر کس <b>«{suggestion.keyword}»</b> کامنت کند{suggestion.promise ? <>، «{suggestion.promise}» را دایرکت می‌گیرد</> : <>، پیام را دایرکت می‌گیرد</>}.</p> : null}
         </div>}
         <button type="button" className="btn btn-primary dp-cta" disabled={!!busy || !suggestion} onClick={() => void handoff()}>
@@ -283,7 +290,7 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
       {kind === "reel" ? <label>کپشن<textarea className="input bidi" dir="auto" rows={5} maxLength={2200} value={caption} placeholder={suggestion ? "" : "در حال نوشتن کپشن پیشنهادی…"} onChange={e => setCaption(e.target.value)}/></label> : null}
       {kind === "reel" ? <label className="dp-switch"><input type="checkbox" checked={smart} onChange={e => setSmart(e.target.checked)}/>کامنت و دایرکت هوشمند</label> : null}
       {kind === "reel" && smart ? <fieldset className="dp-smart">
-        <label>کلمهٔ کلیدی<input className="input" value={keyword} maxLength={40} onChange={e => setKeyword(e.target.value.replace(/\s/g, ""))} placeholder="مثلاً: تدوین"/></label>
+        <label>کلمهٔ کلیدی<input className="input" value={keyword} maxLength={40} onChange={e => setKeyword(e.target.value.replace(/[\s\u200c]/g, ""))} placeholder="مثلاً: تدوین"/></label>
         <label>پیام دایرکت<textarea className="input bidi" dir="auto" rows={3} maxLength={1000} value={dm} onChange={e => setDm(e.target.value)}/></label>
         <label>چه چیزی قول می‌دهی؟ (اختیاری)<input className="input" value={promise} maxLength={80} onChange={e => setPromise(e.target.value)} placeholder="مثلاً: چک‌لیست تدوین"/></label>
         <label>دکمه<select className="input" value={button} onChange={e => setButton(e.target.value as Button)}>

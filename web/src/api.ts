@@ -191,7 +191,8 @@ export type DirectSource = { project_id?: string; motion_id?: string; version?: 
 export type DirectPage = { id: string; name: string; username: string; avatar?: string };
 export type DirectStatus = { configured: boolean; connected: boolean; revoked?: boolean; warning?: string | null; workspace?: { id: string; name: string };
   user?: { name: string }; pages?: DirectPage[]; flows?: { id: string; name: string }[] };
-export type DirectSuggestion = { title: string; caption: string; keyword: string; promise: string; message: string; public_replies: string[] };
+export type DirectSuggestion = { title: string; caption: string; smart?: boolean; keyword: string; promise: string; message: string; message2?: string;
+  button?: { type: "link"; label: string; url: string } | null; public_replies: string[]; follow_gate?: boolean };
 export type DirectJob = { id: string; kind: "handoff" | "publish"; status: "queued" | "processing" | "ready" | "publishing" | "scheduled" | "published" | "failed";
   progress?: number; note?: string; error?: string | null; post_id?: string | null; permalink?: string | null; direct_url?: string | null; open_url?: string | null;
   smart_dm?: { active: boolean; keyword: string } | null };
