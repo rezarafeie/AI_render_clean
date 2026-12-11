@@ -410,6 +410,15 @@ async def messages(request: Request):
             data, untrimmed = untrimmed, None
             body = json.dumps(data, ensure_ascii=False).encode()
             upstream = await client.send(client.build_request("POST", url, headers=headers, content=body), stream=True)
+        if endpoint == ANTHROPIC_RELAY and upstream.status_code == 400:
+            # Anthropic answers an empty account with 400 "Your credit balance is too low": that is the account, not the request, so it falls
+            # back like a 402 (any other 400 is the request's own and goes back to the CLI as it came)
+            refused = await upstream.aread()
+            if b"credit balance" in refused.lower() or b"billing" in refused.lower():
+                upstream = httpx.Response(402, stream=httpx.ByteStream(refused), request=upstream.request)
+            else:
+                upstream = httpx.Response(400, stream=httpx.ByteStream(refused), request=upstream.request,
+                                          headers={"content-type": upstream.headers.get("content-type", "application/json")})
         if endpoint == ANTHROPIC_RELAY and upstream.status_code in RELAY_FALLBACK:
             reason = (await upstream.aread())[:300]
             await upstream.aclose()
