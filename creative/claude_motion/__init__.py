@@ -70,6 +70,14 @@ def ask_text(system: str, user: str, *, tokens: int, route: str = ROUTE) -> str:
     if not found and finish in {"stop", "end_turn"}:
         # The model finished on its own but forgot the closing marker: the code is complete, so it is taken (a cut-off reply says "length" or nothing).
         found = re.search(r"=====FILE=====\s*\n(.*?)\s*(?:=====END=?=*)?\s*$", reply, re.S)
+    if not found and finish in {"stop", "end_turn"} and "=====FILE=====" not in reply:
+        # A chat-style answer (seen through Jarvis 2026-12-11: five of six talking panels failed this way): a sentence, the whole file in one Markdown code
+        # block, then notes. The model ended on its own, so the block is complete: the longest closed code block is the file.
+        blocks = re.findall(r"```[A-Za-z0-9_+-]*[^\S\n]*\n(.*?)\n[^\S\n]*```", reply, re.S)
+        code = max(blocks, key=len) if blocks else ""
+        if len(code) > 200:
+            log.warning("model reply without FILE markers; taking its %d-character code block", len(code))
+            return code.strip()
     if not found:
         if finish in {"length", "max_tokens"}:
             raise CutOff(f"the reply was cut off at the output limit ({tokens} tokens asked)")
