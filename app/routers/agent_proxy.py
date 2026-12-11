@@ -73,11 +73,14 @@ def _spent(record: dict) -> int:
 PROVIDER_ORDER = ("anthropic", "jarvis")
 
 
-def _provider() -> tuple[str, dict[str, str]]:
-    """The model provider for Pro: Anthropic's API when its key is saved (AI models → direct providers), else Jarvis."""
+def _provider(skip: tuple = ()) -> tuple[str, dict[str, str]]:
+    """The model provider for Pro: Anthropic's API when its key is saved (AI models → direct providers), else Jarvis. `skip`: providers not to use
+    for this call (the Anthropic relay failed or cannot take the request)."""
     from brain import lm_direct
     ready = {p["id"]: p for p in lm_direct.usable(kind="agent")}
     for pid in PROVIDER_ORDER:
+        if pid in skip:
+            continue
         key = lm_direct.key_for(pid) if pid in ready else ""
         if not key:
             continue
@@ -230,6 +233,13 @@ def _lift_tool_images(data: dict) -> bool:
 
 
 TRIM_OFF = Path("/app/job_data/pro_trim_off")
+# The Anthropic relay is a Vercel function (Hobby plan): it takes a body up to 4 MiB and runs at most 300 s. A bigger request, or a relay error, sends
+# that call to Jarvis; an auth/billing refusal (key revoked, no balance) keeps the relay out for 10 minutes; a stream the relay cut off (a reply
+# longer than 300 s: 2 of 840 Pro calls so far) sends the CLI's retry of it to Jarvis.
+RELAY_MAX_BODY = 4_100_000
+RELAY_FALLBACK = {401, 402, 403, 404, 408, 413, 429, 500, 502, 503, 504, 529}
+_RELAY = {"down_until": 0.0}
+_RELAY_CUT: set = set()            # runs whose last relay stream was cut: their next call goes to Jarvis
 TRIM_STEP = 10          # the trimmed boundary moves in jumps of TRIM_STEP turns, so the history before it changes once per TRIM_STEP calls (cache-friendly)
 TRIM_LONG = 1500
 
@@ -352,24 +362,38 @@ async def messages(request: Request):
     if int(data.get("max_tokens") or 0) > MAX_OUTPUT:      # the CLI asks 128 K; Jarvis checks the balance against it before running (402 while ample)
         data["max_tokens"] = MAX_OUTPUT
         body = json.dumps(data, ensure_ascii=False).encode()
-    untrimmed = None
-    try:
-        before = copy.deepcopy(data)
-        if _trim_history(data):
-            untrimmed = before
-            body = json.dumps(data, ensure_ascii=False).encode()
-    except Exception:
-        log.exception("pro proxy: history not trimmed for run %s", claims["run"])
-    _dump(claims, data)
     model = str(data.get("model") or "")
     if not model.startswith(pro.ALLOWED_MODELS):
         return _anthropic_error(400, "invalid_request_error", f"model {model!r} is not allowed for EditorGPT Pro")
+    pristine = data                     # as the CLI sent it (images lifted, max_tokens capped)
     endpoint, provider_headers = await asyncio.to_thread(_provider)
-    if endpoint == ANTHROPIC_RELAY and _long_cache(data):
-        body = json.dumps(data, ensure_ascii=False).encode()
-    headers = {**provider_headers, "anthropic-version": request.headers.get("anthropic-version", "2023-06-01"), "content-type": "application/json"}
+    cut = claims["run"] in _RELAY_CUT
+    _RELAY_CUT.discard(claims["run"])
+    if endpoint == ANTHROPIC_RELAY and (cut or time.time() < _RELAY["down_until"] or len(body) > RELAY_MAX_BODY):
+        log.info("pro proxy: run %s call goes to Jarvis (relay %s)", claims["run"],
+                 "cut the last reply" if cut else "paused" if time.time() < _RELAY["down_until"] else f"body {len(body)} B")
+        endpoint, provider_headers = await asyncio.to_thread(_provider, ("anthropic",))
+
+    def prepare(endpoint: str):
+        """The body for this provider. Anthropic bills a cache read at a twentieth of input: the history goes as sent, with 1-hour cache marks
+        (trimming would rewrite the cache every 10 turns and cost more than it saves). Jarvis bills every input token in full: old turns are trimmed."""
+        out, before = copy.deepcopy(pristine), None
+        if endpoint == ANTHROPIC_RELAY:
+            _long_cache(out)
+        else:
+            try:
+                if _trim_history(out):
+                    before = copy.deepcopy(pristine)
+            except Exception:
+                log.exception("pro proxy: history not trimmed for run %s", claims["run"])
+        return out, json.dumps(out, ensure_ascii=False).encode(), before
+
+    data, body, untrimmed = prepare(endpoint)
+    _dump(claims, data)
+    base_headers = {"anthropic-version": request.headers.get("anthropic-version", "2023-06-01"), "content-type": "application/json"}
     if request.headers.get("anthropic-beta"):
-        headers["anthropic-beta"] = request.headers["anthropic-beta"]
+        base_headers["anthropic-beta"] = request.headers["anthropic-beta"]
+    headers = {**provider_headers, **base_headers}
     url = endpoint + (("?" + request.url.query) if request.url.query else "")
     started = time.monotonic()
     from brain.http_ssl import ssl_context
@@ -384,9 +408,19 @@ async def messages(request: Request):
             log.warning("pro proxy: trimmed history refused (%s) for run %s; sent untrimmed", (await upstream.aread())[:300], claims["run"])
             await upstream.aclose()
             data, untrimmed = untrimmed, None
-            if endpoint == ANTHROPIC_RELAY: _long_cache(data)
             body = json.dumps(data, ensure_ascii=False).encode()
             upstream = await client.send(client.build_request("POST", url, headers=headers, content=body), stream=True)
+        if endpoint == ANTHROPIC_RELAY and upstream.status_code in RELAY_FALLBACK:
+            reason = (await upstream.aread())[:300]
+            await upstream.aclose()
+            log.warning("pro proxy: Anthropic relay answered %s (%s) for run %s; this call goes to Jarvis", upstream.status_code, reason, claims["run"])
+            if upstream.status_code in {401, 402, 403}:
+                _RELAY["down_until"] = time.time() + 600
+            endpoint, provider_headers = await asyncio.to_thread(_provider, ("anthropic",))
+            data, body, untrimmed = prepare(endpoint)
+            headers = {**provider_headers, **base_headers}
+            url = endpoint + (("?" + request.url.query) if request.url.query else "")
+            continue
         if upstream.status_code in {500, 502, 503, 504, 529} and attempt < 3:
             await upstream.aread(); await upstream.aclose(); await asyncio.sleep(2 + attempt * 3); continue
         if upstream.status_code != 200 or not data.get("stream"):
@@ -405,6 +439,13 @@ async def messages(request: Request):
         if b'"type":"error"' in first.replace(b" ", b"") or b'"error":{' in first.replace(b" ", b"")[:400]:
             log.warning("pro proxy: upstream stream error before any token (attempt %d) for run %s", attempt + 1, claims["run"])
             await upstream.aclose()
+            if endpoint == ANTHROPIC_RELAY:
+                log.warning("pro proxy: relay stream error for run %s (%s); this call goes to Jarvis", claims["run"], first[:300])
+                endpoint, provider_headers = await asyncio.to_thread(_provider, ("anthropic",))
+                data, body, untrimmed = prepare(endpoint)
+                headers = {**provider_headers, **base_headers}
+                url = endpoint + (("?" + request.url.query) if request.url.query else "")
+                continue
             if attempt < 3:
                 await asyncio.sleep(2 + attempt * 3); continue
         head = _unique_message_id(head)
@@ -431,6 +472,8 @@ async def messages(request: Request):
 
     usage: dict = {}
 
+    seen_stop = [b""]
+
     async def relay():
         buffer = b""
 
@@ -451,11 +494,16 @@ async def messages(request: Request):
                         event = json.loads(line[5:])
                     except ValueError:
                         continue
-                    if event.get("type") == "message_start":
+                    if event.get("type") == "message_stop":
+                        seen_stop[0] = b'"message_stop"'
+                    elif event.get("type") == "message_start":
                         usage.update((event.get("message") or {}).get("usage") or {})
                     elif event.get("type") == "message_delta":
                         usage.update({k: v for k, v in (event.get("usage") or {}).items() if v is not None})
         finally:
+            if endpoint == ANTHROPIC_RELAY and b'"message_stop"' not in seen_stop[0] + buffer:
+                _RELAY_CUT.add(claims["run"])
+                log.warning("pro proxy: relay stream for run %s ended without message_stop; the retry goes to Jarvis", claims["run"])
             await upstream.aclose(); await client.aclose()
             try:
                 credits_taken = await asyncio.to_thread(_audit, claims, model, _billed_usage(usage, endpoint), started)
