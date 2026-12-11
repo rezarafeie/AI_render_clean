@@ -13,6 +13,7 @@ Only the agent network reaches these paths: a request that came through the publ
 from __future__ import annotations
 
 import asyncio
+import copy
 import hmac
 import json
 import logging
@@ -228,6 +229,78 @@ def _lift_tool_images(data: dict) -> bool:
     return changed
 
 
+TRIM_OFF = Path("/app/job_data/pro_trim_off")
+TRIM_STEP = 10          # the trimmed boundary moves in jumps of TRIM_STEP turns, so the history before it changes once per TRIM_STEP calls (cache-friendly)
+TRIM_LONG = 1500
+
+
+def _cut(text: str, what: str) -> str:
+    if len(text) <= TRIM_LONG:
+        return text
+    return text[:700] + f"\n…[{len(text) - 1100} characters of this old {what} removed to save context; repeat the step if you need them]…\n" + text[-400:]
+
+
+def _trim_history(data: dict) -> bool:
+    """Old turns of a long agent run are shortened before they are sent again: every call re-sends the whole history, and that re-sent input is
+    almost all of a run's cost (measured on the 2026-11 runs: 16-34% less input on long runs, ~0 on short ones). Only turns older than the last TRIM_STEP..2*TRIM_STEP assistant turns change: long tool results keep their head and tail,
+    old screenshots become a note, file text the agent wrote or edited becomes a pointer (the file is on disk), long commands are shortened.
+    The person's own messages and images, and the assistant's words and thinking, are never touched.
+    Off with the file /app/job_data/pro_trim_off (no deploy)."""
+    if TRIM_OFF.exists():
+        return False
+    messages = data.get("messages") or []
+    turns = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    keep = (len(turns) // TRIM_STEP) * TRIM_STEP - TRIM_STEP
+    if keep <= 0:
+        return False
+    end = turns[keep]
+    changed = False
+    for message in messages[:end]:
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        if message.get("role") == "user":
+            results = any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+            if not results:
+                continue                                   # the person's own message
+            out = []
+            for block in content:
+                if not isinstance(block, dict):
+                    out.append(block); continue
+                if block.get("type") == "image":
+                    out.append({"type": "text", "text": "[old image removed to save context; view the file again if you need it]"}); changed = True; continue
+                if block.get("type") == "tool_result":
+                    inner = block.get("content")
+                    if isinstance(inner, str) and len(inner) > TRIM_LONG:
+                        block = {**block, "content": _cut(inner, "result")}; changed = True
+                    elif isinstance(inner, list):
+                        new = []
+                        for item in inner:
+                            if isinstance(item, dict) and item.get("type") == "image":
+                                new.append({"type": "text", "text": "[old image removed to save context]"}); changed = True
+                            elif isinstance(item, dict) and item.get("type") == "text" and len(item.get("text") or "") > TRIM_LONG:
+                                new.append({**item, "text": _cut(item["text"], "result")}); changed = True
+                            else:
+                                new.append(item)
+                        block = {**block, "content": new}
+                out.append(block)
+            message["content"] = out
+        elif message.get("role") == "assistant":
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use" or not isinstance(block.get("input"), dict):
+                    continue
+                args = block["input"]; name = block.get("name")
+                if name == "Write" and len(str(args.get("content") or "")) > TRIM_LONG:
+                    block["input"] = {**args, "content": f"[{len(args['content'])} characters written to {args.get('file_path', 'the file')}; Read the file for its current text]"}; changed = True
+                elif name == "Edit" and len(str(args.get("old_string") or "")) + len(str(args.get("new_string") or "")) > TRIM_LONG:
+                    block["input"] = {**args, "old_string": _cut(str(args.get("old_string") or ""), "edit"), "new_string": _cut(str(args.get("new_string") or ""), "edit")}; changed = True
+                elif name == "MultiEdit" and len(json.dumps(args.get("edits") or [], ensure_ascii=False)) > TRIM_LONG:
+                    block["input"] = {**args, "edits": [{**e, "old_string": _cut(str(e.get("old_string") or ""), "edit"), "new_string": _cut(str(e.get("new_string") or ""), "edit")} for e in args.get("edits") or []]}; changed = True
+                elif name == "Bash" and len(str(args.get("command") or "")) > TRIM_LONG:
+                    block["input"] = {**args, "command": _cut(args["command"], "command")}; changed = True
+    return changed
+
+
 MAX_OUTPUT = int(os.environ.get("PRO_MAX_OUTPUT_TOKENS", "32000"))
 _START_ID = re.compile(rb'("type"\s*:\s*"message_start".{0,200}?"id"\s*:\s*")([^"]*)(")', re.S)
 _TOP_ID = re.compile(rb'^(\s*\{\s*"id"\s*:\s*")([^"]*)(")')
@@ -279,6 +352,14 @@ async def messages(request: Request):
     if int(data.get("max_tokens") or 0) > MAX_OUTPUT:      # the CLI asks 128 K; Jarvis checks the balance against it before running (402 while ample)
         data["max_tokens"] = MAX_OUTPUT
         body = json.dumps(data, ensure_ascii=False).encode()
+    untrimmed = None
+    try:
+        before = copy.deepcopy(data)
+        if _trim_history(data):
+            untrimmed = before
+            body = json.dumps(data, ensure_ascii=False).encode()
+    except Exception:
+        log.exception("pro proxy: history not trimmed for run %s", claims["run"])
     _dump(claims, data)
     model = str(data.get("model") or "")
     if not model.startswith(pro.ALLOWED_MODELS):
@@ -298,6 +379,14 @@ async def messages(request: Request):
         # Jarvis now and then answers 200 with an SSE `error` event "could not authenticate with the provider" (or a 5xx) before any token: nothing has reached
         # the agent yet, so the same request is sent again (a run once ended on it after 40 turns, 2026-11-18)
         upstream = await client.send(client.build_request("POST", url, headers=headers, content=body), stream=True)
+        if upstream.status_code == 400 and untrimmed is not None:
+            # the provider refused the shortened history: the same call goes once more exactly as the CLI sent it
+            log.warning("pro proxy: trimmed history refused (%s) for run %s; sent untrimmed", (await upstream.aread())[:300], claims["run"])
+            await upstream.aclose()
+            data, untrimmed = untrimmed, None
+            if endpoint == ANTHROPIC_RELAY: _long_cache(data)
+            body = json.dumps(data, ensure_ascii=False).encode()
+            upstream = await client.send(client.build_request("POST", url, headers=headers, content=body), stream=True)
         if upstream.status_code in {500, 502, 503, 504, 529} and attempt < 3:
             await upstream.aread(); await upstream.aclose(); await asyncio.sleep(2 + attempt * 3); continue
         if upstream.status_code != 200 or not data.get("stream"):
