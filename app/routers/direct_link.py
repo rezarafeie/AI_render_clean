@@ -364,10 +364,14 @@ CAPTION
 4. Last line: 3 to 6 hashtags about the AUDIENCE and topic, never about production technique (no #موشن_گرافی، #تدوین_ویدیو unless the topic is editing).
 5. At most 1500 characters. No facts, prices, offers or links the material does not give.
 
-SMART DM — only if you can really deliver something
-- Promise only what you deliver: either the full content INSIDE the message (a checklist, 3-7 tips, a short plan, a table, a formula drawn from the
-  video's subject), or a link button — and a link button ONLY with a real https URL that appears in the material below. Never invent a URL.
-- If you cannot deliver real content, set "smart": false and leave keyword, promise, message, public_replies empty.
+SMART DM — make one whenever the topic allows a useful gift (almost every educational, business, health, money, skill or how-to video does)
+- Promise only what you deliver: the full content INSIDE the message, or a link button. The content is a practical next step for this video's
+  viewer: a checklist, 3-7 concrete tips, a short plan, a comparison table or a formula on the video's subject. It may use sound, widely known
+  practical knowledge on that subject (e.g. for a video about Fiverr's story: «۵ نکته برای ساختن اولین پکیج جذاب در فایور»), but no made-up
+  statistics, prices, names or claims about a brand.
+- A link button ONLY with a real https URL that appears in the material below. Never invent a URL.
+- Set "smart": false (and leave keyword, promise, message, public_replies empty) only when no honest, useful gift fits — pure entertainment,
+  a personal moment, or a brand announcement with nothing to hand over.
 - keyword: ONE word, no space, no half-space (ZWNJ), no punctuation or emoji, 2 to 8 letters, tied to the topic and easy to type («نظم»، «کالری»،
   «پرداخت»، «برنامه»). Not vague («مرز»، «بله») and not a word people write anyway («عالی»، «مرسی»، «لایک»). It must appear in the caption
   exactly as «keyword».
