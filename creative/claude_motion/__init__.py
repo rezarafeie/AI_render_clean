@@ -1040,9 +1040,9 @@ def write(direction: Direction, timeline: dict, *, previous: "Film | None" = Non
           scene_feedback: dict[str, str] | None = None, redo_art: bool = True, redo: list[str] | None = None, notes=None) -> Film:
     """Write (or rewrite) the film: the art first, then every group of scenes in parallel. `redo` limits the rewrite to the groups holding those scenes."""
     from concurrent.futures import ThreadPoolExecutor
-    model = balanced_model()
+    model = balanced_model()                  # balanced: the art (the drawn elements) on Sonnet; the scenes — layout and placement — stay on Opus
     if model:
-        _say(notes, "balanced", "حالت متعادل: کارگردانی و بررسی با Opus، کد تصویرسازی و صحنه‌ها با Sonnet (با کش)", "done")
+        _say(notes, "balanced", "حالت متعادل: کارگردانی، چیدمان صحنه‌ها و بررسی با Opus؛ کد تصویرسازی با Sonnet (با کش)", "done")
     art = previous.art if (previous and not redo_art) else write_art(direction, timeline, previous=previous.art if previous else "",
                                                                        feedback=art_feedback, change=change, notes=notes, model=model)
     groups = groups_of(timeline)
@@ -1052,8 +1052,7 @@ def write(direction: Direction, timeline: dict, *, previous: "Film | None" = Non
 
     def one(group):
         note = "\n".join(feedback[i] for i in group if i in feedback)
-        return group[0], write_group(direction, timeline, art, group, previous=blocks.get(group[0], "") if previous else "", feedback=note, change=change, notes=notes,
-                                     model=model)
+        return group[0], write_group(direction, timeline, art, group, previous=blocks.get(group[0], "") if previous else "", feedback=note, change=change, notes=notes)
 
     if len(wanted) > 1:                       # the first group alone writes the provider's prompt cache; the others then read the shared prefix from it
         first, code = one(wanted[0])
