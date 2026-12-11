@@ -424,7 +424,10 @@ RAW_NOTE = ("This machine has 2 CPU cores and no GPU. Installed and ready (no in
             "project with node_modules in /opt/remotion (read its README.md); HyperFrames 0.8.161 (`hyperframes --help`); Chromium; faster-whisper, "
             "OpenCV and MediaPipe in python3. Persian/Latin display fonts are installed system-wide (fc-list; files and catalog in /opt/fonts). "
             "`elevenlabs` gives ElevenLabs speech, transcription, music and sound effects (`elevenlabs --help`). To render a Remotion project on a "
-            "fast cloud server (RunPod, 8 vCPU) instead, the command `cloud-render` is available (run `cloud-render --help`).")
+            "fast cloud server (RunPod, 8 vCPU) instead, the command `cloud-render` is available (run `cloud-render --help`). Render every final "
+            "Remotion video with `cloud-render`, never with your own render loop: if the cloud cannot take it, it renders it here by itself and "
+            "says how long it takes; tell the person that time, then run `cloud-render wait OUTPUT` (Bash timeout 1800000), which waits "
+            "without costing anything. Never poll a render with sleep or repeated checks. Run Remotion as node_modules/.bin/remotion, not npx.")
 
 
 MEDIA = {".mp4", ".mov", ".webm", ".mkv", ".gif", ".mp3", ".wav", ".m4a"}

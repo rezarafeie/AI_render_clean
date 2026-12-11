@@ -250,8 +250,16 @@ def render_prepared(project: Path, output: Path, **kwargs):
         except BlockingIOError:
             raise CloudRenderError('This prepared project already has a render coordinator') from None
         try:
-            _STATE.retry_allowed, _STATE.timed_out = True, False
+            _STATE.retry_allowed, _STATE.timed_out, _STATE.rejected = True, False, False
             result = _render_prepared(project, output, marker_root=lock_root, **{**kwargs, 'config': config})
+            # A data center that refuses the Pod (HTTP 400/402/404: usually no free machine there right now) is marked bad by the attempt itself, so the
+            # next attempt is placed in another configured data center; the server renders it only when every data center has refused.
+            tries = len([d for d in config.data_centers.split(',') if d.strip()]) - 1
+            while result is False and getattr(_STATE, 'rejected', False) and tries > 0 and not (kwargs.get('should_cancel') and kwargs['should_cancel']()):
+                tries -= 1
+                log.warning('cloud data center refused the Pod; trying another data center before rendering on the server')
+                _STATE.rejected = False
+                result = _render_prepared(project, output, marker_root=lock_root, **{**kwargs, 'config': config})
             if result is False and _STATE.timed_out and not (kwargs.get('should_cancel') and kwargs['should_cancel']()):
                 # A pod that never got a machine is the usual way the cloud fails (capacity differs from pod to pod): one fresh pod is tried before the server renders it.
                 # The startup-failure breaker still applies, so two bad attempts in a row keep the next films off the cloud for a while.
@@ -427,6 +435,7 @@ def _render_prepared(project: Path, output: Path, *, user, project_id, engine,
                 # The provider refused to create the Pod (HTTP 400/402/404: no capacity or no such machine in that data center): nothing exists in the cloud and nothing
                 # was billed, so the video is rendered on the server instead of failing, and that data center rests before the next job picks it.
                 log.warning('cloud render %s: the provider refused the Pod (%s); rendering on the server', spec.job_id, chosen_dc or 'any data center')
+                _STATE.rejected = bool(chosen_dc)      # render_prepared tries the next data center first
                 if chosen_dc:
                     try:
                         ledger.dc_mark_bad(chosen_dc, config.data_center_cooldown_seconds)

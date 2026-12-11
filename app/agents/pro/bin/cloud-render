@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """cloud-render - render a Remotion project on the studio's cloud render servers (RunPod, 8 vCPU) instead of this small container.
 
-usage: cloud-render PROJECT_DIR OUTPUT.mp4 [--audio AUDIO_FILE]
+usage: cloud-render PROJECT_DIR OUTPUT.mp4 [--audio AUDIO_FILE] [--local]
+       cloud-render wait OUTPUT.mp4
+
+When the cloud cannot take the project (no free server, unsupported size) it renders it HERE by itself, in the background, in
+chunks with retries, and tells you how long it should take. Do not write your own render loop and do not poll with sleep:
+run `cloud-render wait OUTPUT.mp4` with the Bash timeout at 1800000. It waits silently until the render ends (or about 25
+minutes) and costs nothing while it waits; call it again only if it says the render is still going.
 
 The project (any Remotion project in this folder):
   * registers a composition with id "Main" (src/index.ts or src/index.tsx calling registerRoot);
@@ -9,10 +15,15 @@ The project (any Remotion project in this folder):
     with W x H one of 1080x1920, 1920x1080, 1080x1080, 1080x1350, and total up to 600 seconds;
   * keeps its pictures, fonts, video and audio under public/ (read with staticFile()); links are copied in.
 The video is rendered muted; with --audio the file is put on it when it comes back, so OUTPUT is final.
-It waits until the render ends and prints its progress. Exit code 0 = OUTPUT written.
+On the cloud it waits until the render ends and prints its progress. Exit code 0 = OUTPUT written; 4 = it is being rendered
+here in the background (the message says for how long): tell the person, then run `cloud-render wait OUTPUT.mp4`.
 """
 import json
 import os
+import re
+import shutil
+import signal
+import subprocess
 import sys
 import time
 import urllib.error
@@ -45,19 +56,171 @@ def inside(path):
     return os.path.relpath(full, root)
 
 
+# ── the fallback: the same project rendered in this container ─────────────────
+
+CHUNK = 580          # frames per chunk: a crash costs one chunk, not the whole render
+WAIT_LIMIT = 25 * 60  # one `wait` call blocks at most this long (the Bash tool allows 30 minutes)
+SECONDS_PER_FRAME = 1.05  # measured on this container at 1080x1920 (concurrency 2); replaced by the real rate after the first frames
+
+
+def state_path(output):
+    return os.path.join(WORK, output + ".render.json")
+
+
+def read_state(output):
+    try:
+        with open(state_path(output)) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(output, **values):
+    current = read_state(output)
+    current.update(values)
+    path = state_path(output)
+    with open(path + ".tmp", "w") as handle:
+        json.dump(current, handle)
+    os.replace(path + ".tmp", path)
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def minutes(seconds):
+    return max(1, int(round(seconds / 60)))
+
+
+def eta(state):
+    total, done = state.get("frames", 0), state.get("done", 0)
+    rate = state.get("rate") or SECONDS_PER_FRAME
+    return (total - done) * rate + 20
+
+
+def start_local(project, output, audio):
+    current = read_state(output)
+    if current.get("state") == "rendering" and alive(current.get("pid")):
+        print(f"a render of {output} is already going here ({current.get('done', 0)}/{current.get('frames')} frames, about "
+              f"{minutes(eta(current))} minutes left). Run `cloud-render wait {output}` with the Bash timeout at 1800000.")
+        return 4
+    with open(os.path.join(WORK, project, "src", "timing.json")) as handle:
+        timing = json.load(handle)
+    frames = int(round(float(timing["total"]) * int(timing.get("fps", 30))))
+    write_state(output, state="rendering", project=project, audio=audio, frames=frames, done=0, rate=None, started=time.time(), error="", pid=None)
+    child = subprocess.Popen([sys.executable, os.path.abspath(__file__), "_local", output], cwd=WORK, start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    write_state(output, pid=child.pid)
+    estimate = minutes(frames * SECONDS_PER_FRAME + 20)
+    print(f"rendering here instead: {frames} frames in chunks of {CHUNK}, about {estimate} minutes.")
+    print(f"Tell the person it takes about {estimate} minutes, then run `cloud-render wait {output}` with the Bash timeout at 1800000 "
+          "(it waits without using anything until the render ends).", flush=True)
+    return 4
+
+
+def run_local(output):
+    """The background worker: chunked muted render with retries, joined, the audio put on. Its progress goes to the state file only."""
+    state = read_state(output)
+    project = os.path.join(WORK, state["project"])
+    frames, audio = int(state["frames"]), state.get("audio") or ""
+    target = os.path.join(WORK, output)
+    chunks = os.path.join(WORK, output + ".chunks")
+    os.makedirs(chunks, exist_ok=True)
+    modules = os.path.join(project, "node_modules")
+    if not os.path.exists(modules) and os.path.isdir("/opt/remotion/node_modules"):
+        os.symlink("/opt/remotion/node_modules", modules)
+    entry = next((e for e in ("src/index.ts", "src/index.tsx", "src/index.js") if os.path.isfile(os.path.join(project, e))), "src/index.ts")
+    browser = os.environ.get("REMOTION_BROWSER_EXECUTABLE") or shutil.which("chromium") or "/usr/bin/chromium"
+    started, listed = time.time(), []
+    try:
+        for first in range(0, frames, CHUNK):
+            last = min(first + CHUNK, frames) - 1
+            piece = os.path.join(chunks, f"c_{first:05d}.mp4")
+            for attempt in range(3):
+                if os.path.isfile(piece) and os.path.getsize(piece) > 1000:
+                    break
+                process = subprocess.Popen([os.path.join(project, "node_modules", ".bin", "remotion"), "render", entry, "Main", piece,
+                                            f"--frames={first}-{last}", "--muted", "--codec=h264", "--crf=16", "--concurrency=2",
+                                            f"--browser-executable={browser}", "--offthreadvideo-cache-size-in-bytes=268435456", "--timeout=120000"],
+                                           cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+                tail = []
+                for line in process.stdout:
+                    tail = (tail + [line.strip()])[-6:]
+                    found = re.search(r"Rendered (\d+)/(\d+)", line)
+                    if found:
+                        done = first + int(found.group(1))
+                        write_state(output, done=done, rate=(time.time() - started) / max(done, 1))
+                process.wait()
+                if not (os.path.isfile(piece) and os.path.getsize(piece) > 1000):
+                    if os.path.exists(piece):
+                        os.remove(piece)
+                    write_state(output, retries=read_state(output).get("retries", 0) + 1, last_error=" | ".join(tail)[-400:])
+            if not (os.path.isfile(piece) and os.path.getsize(piece) > 1000):
+                raise RuntimeError(f"frames {first}-{last} failed 3 times: {read_state(output).get('last_error', '')}")
+            listed.append(piece)
+        joined = os.path.join(chunks, "list.txt")
+        with open(joined, "w") as handle:
+            handle.writelines(f"file '{p}'\n" for p in listed)
+        command = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", joined]
+        if audio:
+            command += ["-i", os.path.join(WORK, audio), "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "256k", "-shortest"]
+        command += ["-c:v", "copy", "-movflags", "+faststart", target]
+        subprocess.run(command, check=True, timeout=1800)
+        shutil.rmtree(chunks, ignore_errors=True)
+        write_state(output, state="done", done=frames, size_bytes=os.path.getsize(target), seconds=int(time.time() - started))
+    except Exception as exc:
+        write_state(output, state="failed", error=f"{type(exc).__name__}: {str(exc)[:500]}")
+
+
+def wait(output):
+    state = read_state(output)
+    if not state:
+        sys.exit(f"cloud-render: no render of {output} was started here")
+    until = time.time() + WAIT_LIMIT
+    while True:
+        state = read_state(output)
+        if state.get("state") == "done":
+            print(f"done: {output} ({state.get('size_bytes')} bytes, {minutes(state.get('seconds', 0))} minutes"
+                  f"{', with audio' if state.get('audio') else ''})")
+            return 0
+        if state.get("state") == "failed" or (state.get("state") == "rendering" and not alive(state.get("pid"))):
+            sys.exit("cloud-render: the render here failed: " + str(state.get("error") or "the render process stopped")
+                     + f" (chunks already rendered are kept: run the same cloud-render command again to continue)")
+        if time.time() >= until:
+            print(f"still rendering: {state.get('done', 0)}/{state.get('frames')} frames, about {minutes(eta(state))} minutes left. "
+                  f"Run `cloud-render wait {output}` again (Bash timeout 1800000).")
+            return 3
+        time.sleep(15)
+
+
 def main(argv):
     if len(argv) < 2 or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if argv[:1] in (["-h"], ["--help"]) else 2
-    if not TOKEN:
-        sys.exit("cloud-render: not available in this environment")
+    if argv[0] == "_local":
+        run_local(argv[1])
+        return 0
+    if argv[0] == "wait":
+        return wait(inside(argv[1]))
+    local = "--local" in argv
+    argv = [a for a in argv if a != "--local"]
     audio = ""
     if "--audio" in argv:
         i = argv.index("--audio")
         audio = inside(argv[i + 1])
         argv = argv[:i] + argv[i + 2:]
     project, output = inside(argv[0]), inside(argv[1])
-    job = call("render_cloud", {"project_dir": project, "output": output, **({"audio": audio} if audio else {})})
+    if local or not TOKEN:
+        return start_local(project, output, audio)
+    try:
+        job = call("render_cloud", {"project_dir": project, "output": output, **({"audio": audio} if audio else {})})
+    except SystemExit as refused:
+        print(f"{refused}", flush=True)
+        return start_local(project, output, audio)
     print(f"cloud render started (job {job.get('job_id')})", flush=True)
     last = ""
     while True:
@@ -69,8 +232,11 @@ def main(argv):
         if state.get("state") == "done":
             print(f"done: {output} ({state.get('size_bytes')} bytes{', with audio' if state.get('with_audio') else ''})")
             return 0
-        if state.get("state") in ("failed", "cancelled"):
-            sys.exit("cloud-render failed: " + str(state.get("error") or state.get("state")))
+        if state.get("state") == "failed":
+            print("the render cloud could not do it: " + str(state.get("error") or ""), flush=True)
+            return start_local(project, output, audio)
+        if state.get("state") == "cancelled":
+            sys.exit("cloud-render: cancelled")
         time.sleep(5)
 
 
