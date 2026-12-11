@@ -230,7 +230,7 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
       const done = job.status === "published", failed = job.status === "failed", scheduled = job.status === "scheduled";
       return <div style={{ display: "grid", gap: 12 }}>
         <p role="status"><b>{done ? "منتشر شد ✅" : scheduled ? "زمان‌بندی شد 🗓" : failed ? "انتشار انجام نشد" : "در حال انتشار…"}</b>{job.note && !done && !failed ? ` · ${job.note}` : ""}</p>
-        {!done && !failed && !scheduled ? <div className="meter" style={{ ["--value" as string]: `${job.progress ?? 0}%` }} role="progressbar" aria-valuenow={job.progress ?? 0} aria-valuemin={0} aria-valuemax={100}/> : null}
+        {!done && !failed && !scheduled ? <div className="meter" style={{ ["--value" as string]: `${job.progress ?? 0}%` }} role="progressbar" aria-valuenow={job.progress ?? 0} aria-valuemin={0} aria-valuemax={100}><span/></div> : null}
         {failed ? <p role="alert">{job.error || "دلیلش را در دایرکت جی‌پی‌تی ببینید."}</p> : null}
         {job.smart_dm?.active ? <p className="set-hint">کامنت و دایرکت هوشمند فعال است: هر کس «{job.smart_dm.keyword}» کامنت کند، پیام را می‌گیرد.</p> : null}
         <div className="set-actions">
@@ -259,7 +259,7 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
           <div className="dp-progress-head"><b>{sendingNow ? "در حال فرستادن به دایرکت جی‌پی‌تی" : "دارم پست را برایت آماده می‌کنم"}</b>
             <span dir="ltr">{fa(sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent)}٪</span></div>
           <div className="meter" style={{ ["--value" as string]: `${sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent}%` }} role="progressbar"
-            aria-valuemin={0} aria-valuemax={100} aria-valuenow={sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent}/>
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent} data-estimate=""><span/></div>
           <ol className="dp-steps">{(sendingNow ? sendingSteps.map((text, n) => ({ text, state: n + 1 < handoffStep ? "done" : n + 1 === handoffStep ? "active" : "todo" }))
             : writing.map((w, n) => ({ text: w.text, state: n < current ? "done" : n === current ? "active" : "todo" }))).map(step =>
             <li key={step.text} data-state={step.state}><span aria-hidden="true">{step.state === "done" ? "✓" : step.state === "active" ? <span className="spinner dp-spin"/> : "•"}</span>{step.text}</li>)}</ol>
