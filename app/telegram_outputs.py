@@ -165,6 +165,7 @@ async def _send_pending(db, tg, token, identifier):
     prefix = tg.PREFIX
     queue = prefix + "outbox"
     item = prefix + f"outbox:event:{identifier}"
+    uploading: list[str] = []
     try:
         async with _delivery_lock(db, item + ":lock"):
             await db.zadd(queue, {identifier: time.time() + 90}, xx=True)
@@ -181,13 +182,18 @@ async def _send_pending(db, tg, token, identifier):
                         return
                     path, title = output
                     attempts = int(await db.get(item + ":failures") or 0)
+                    from app import media_archive
+                    size, modified = media_archive.media_size_time(path, owner)
+                    uploading[:] = [prefix + f"multipart:{chat}:{conversation}:" + hashlib.sha256(f"{path.resolve()}:{size}:{modified}".encode()).hexdigest()]
                     if not await send_output(db, token, chat, conversation, owner, path, title, link_only=attempts >= 3):
                         return
             await db.zrem(queue, identifier)
-            await db.delete(item, item + ":failures")
+            await db.delete(item, item + ":failures", item + ":offset")
     except LockError:
         pass
     except Exception as error:
+        if await _progressed(db, item, uploading):
+            return
         async with db.pipeline(transaction=True) as pipe:
             pipe.incr(item + ":failures")
             pipe.expire(item + ":failures", HISTORY_SECONDS)
@@ -268,6 +274,20 @@ async def _admin_caption(db, prefix: str, conversation: str, owner: str, kind: s
     return "\n".join(lines)[:1000]
 
 
+async def _progressed(db, item: str, uploading: list[str]) -> bool:
+    """True when the big-file upload moved forward since the last interruption: a long upload through the relay is interrupted now and then
+    and resumes from its offset, so only a failure with no progress counts toward the fallback to a download link."""
+    if not uploading:
+        return False
+    raw = await db.get(uploading[0])
+    offset = int(json.loads(raw).get("offset") or 0) if raw else 0
+    seen = int(await db.get(item + ":offset") or 0)
+    if offset > seen:
+        await db.set(item + ":offset", offset, ex=HISTORY_SECONDS)
+        return True
+    return False
+
+
 async def _send_admin(db, tg, token, identifier):
     from redis.exceptions import LockError
     from app import media_archive
@@ -275,6 +295,7 @@ async def _send_admin(db, tg, token, identifier):
     prefix = tg.PREFIX
     queue = prefix + "adminfeed"
     item = prefix + f"adminfeed:event:{identifier}"
+    uploading: list[str] = []          # the resumable upload's state key, once known: a failure after progress is not counted
     try:
         async with _delivery_lock(db, item + ":lock"):
             await db.zadd(queue, {identifier: time.time() + 90}, xx=True)
@@ -299,14 +320,18 @@ async def _send_admin(db, tg, token, identifier):
                         sent = prefix + f"adminfeed:sent:{identity}:{chat}"
                         if not chat or await db.get(prefix + "tg:" + chat) != admin or await db.exists(sent):
                             continue
+                        uploading[:] = [prefix + f"multipart:{chat}:{conversation}:{identity}"]
                         await tg._send_output_file(db, token, int(chat), conversation, owner, path, size, title, identity,
                                                    link_only=attempts >= 3, caption=caption, guard=admin)
                         await db.set(sent, "1", ex=HISTORY_SECONDS * 4)
             await db.zrem(queue, identifier)
-            await db.delete(item, item + ":failures", item + ":caption")
+            await db.delete(item, item + ":failures", item + ":caption", item + ":offset")
     except LockError:
         pass
     except Exception as error:
+        if await _progressed(db, item, uploading):
+            log.info("Telegram admin feed upload interrupted after progress; resuming")
+            return
         async with db.pipeline(transaction=True) as pipe:
             pipe.incr(item + ":failures")
             pipe.expire(item + ":failures", HISTORY_SECONDS)
