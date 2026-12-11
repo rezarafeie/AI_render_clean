@@ -102,7 +102,7 @@ def _range(header: str, size: int) -> tuple[int, int] | None:
 
 
 def serve(request: Request, path: Path, owner: str, *, filename: str | None = None, media_type: str | None = None,
-          inline_name: str | None = None):
+          inline_name: str | None = None, redirect: bool = True):
     def local_response():
         return FileResponse(path, filename=inline_name or filename, media_type=media_type,
                             content_disposition_type="inline" if inline_name else "attachment")
@@ -136,7 +136,7 @@ def serve(request: Request, path: Path, owner: str, *, filename: str | None = No
     if request.method == "HEAD":
         return Response(status_code=status, media_type=content_type, headers=headers)
 
-    if "authorization" not in request.headers:
+    if redirect and "authorization" not in request.headers:
         # A browser navigation (video element, download link): send it straight to R2 with a short-lived signed link, so the bytes never pass
         # through this server. (A fetch() with an Authorization header cannot follow that redirect without bucket CORS, so it is streamed below.)
         from fastapi.responses import RedirectResponse

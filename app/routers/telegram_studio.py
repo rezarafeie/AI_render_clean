@@ -353,7 +353,8 @@ async def telegram_media(request: Request, ticket: str):
     if owner:
         from app import media_archive
 
-        response = await asyncio.to_thread(media_archive.serve, request, file, owner[0], filename=file.name, media_type=media_type)
+        # Never a redirect to R2: Telegram's upload relay fetches with redirect: 'error', so an archived output is streamed (ranges) instead.
+        response = await asyncio.to_thread(media_archive.serve, request, file, owner[0], filename=file.name, media_type=media_type, redirect=False)
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
