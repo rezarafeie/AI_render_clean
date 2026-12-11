@@ -187,6 +187,14 @@ export interface TranscriptionPrefs { engine: "auto" | "elevenlabs" | "whisper";
 export interface StudioFile { id: string; name: string; kind: "video" | "audio" | "image"; size: number; created_at: string; source: "upload" | "cloud" | "output" | "discovery"; folder?: "discovery"; conversation_id: string; conversation_title: string }
 export interface StudioFiles { files: StudioFile[]; usage: number; quota: number | null }
 export interface StudioAttachment { id: string; kind: "video" | "image" | "audio"; filename: string; mime_type: string; size_bytes: number }
+export type DirectSource = { project_id?: string; motion_id?: string; version?: number; conversation_id?: string; attachment_id?: string };
+export type DirectPage = { id: string; name: string; username: string; avatar?: string };
+export type DirectStatus = { configured: boolean; connected: boolean; revoked?: boolean; warning?: string | null; workspace?: { id: string; name: string };
+  user?: { name: string }; pages?: DirectPage[]; flows?: { id: string; name: string }[] };
+export type DirectSuggestion = { title: string; caption: string; keyword: string; promise: string; message: string; public_replies: string[] };
+export type DirectJob = { id: string; kind: "handoff" | "publish"; status: "queued" | "processing" | "ready" | "publishing" | "scheduled" | "published" | "failed";
+  progress?: number; note?: string; error?: string | null; post_id?: string | null; permalink?: string | null; direct_url?: string | null; open_url?: string | null;
+  smart_dm?: { active: boolean; keyword: string } | null };
 export type AgentMode = "lite" | "medium" | "pro" | "claude";
 export interface StudioAgentRun { id: string; message_id: string; agent_mode: AgentMode; status: string; plan?: {summary: string; steps: {tool: string; label: string}[]}; error?: string;
   pro?: { spent_credits?: number; budget_credits?: number; turns?: number; calls?: number } }
@@ -1437,6 +1445,25 @@ export const api = {
   async studioHome(signal?: AbortSignal): Promise<StudioHome> {
     return j(await authFetch(`${BASE}/studio/home`, { signal }));
   },
+  // DirectGPT (direct.rafiei.co): publish a finished video on Instagram with a smart comment / DM
+  async directStatus(): Promise<DirectStatus> { return j(await authFetch(`${BASE}/integrations/direct/status`)); },
+  async directStart(return_to: string): Promise<{url: string}> {
+    return j(await authFetch(`${BASE}/integrations/direct/start`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({return_to})}));
+  },
+  async directComplete(body: {code: string; state: string; error: string}): Promise<{connected: boolean; cancelled?: boolean; message?: string; return_to: string; workspace?: {id: string; name: string}}> {
+    return j(await authFetch(`${BASE}/integrations/direct/complete`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)}));
+  },
+  async directUnlink(): Promise<{connected: boolean}> { return j(await authFetch(`${BASE}/integrations/direct/link`, {method: "DELETE"})); },
+  async directSuggest(source: DirectSource): Promise<DirectSuggestion> {
+    return j(await authFetch(`${BASE}/integrations/direct/suggest`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({source})}));
+  },
+  async directHandoff(body: Record<string, unknown>): Promise<DirectJob> {
+    return j(await authFetch(`${BASE}/integrations/direct/handoff`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)}));
+  },
+  async directPost(body: Record<string, unknown>): Promise<DirectJob> {
+    return j(await authFetch(`${BASE}/integrations/direct/posts`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)}));
+  },
+  async directJob(kind: "posts" | "handoffs", id: string): Promise<DirectJob> { return j(await authFetch(`${BASE}/integrations/direct/jobs/${kind}/${encodeURIComponent(id)}`)); },
   async agentPreferences(): Promise<{default_agent_mode: AgentMode}> {
     return j(await authFetch(`${BASE}/studio/agent-preferences`));
   },

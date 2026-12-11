@@ -1,4 +1,5 @@
 import React from "react";
+import { PublishToInstagram } from "../direct/DirectPublish";
 import { api, MotionGraphic, StudioEvent } from "../api";
 import { AuthenticatedMedia } from "../AuthenticatedMedia";
 import { friendlyError, loadError } from "../ui";
@@ -195,6 +196,7 @@ export function MotionGraphicCard({ motionId, events, version: fixedVersion, lat
       </div>}
       <div className="rc-actions">
         <button className="btn btn-sm" onClick={() => void api.downloadAuthenticated(api.motionMediaUrl(motionId, "video", shown.n), "motion-graphic.mp4")}><Icon name="download" size={15}/>Download</button>
+        <PublishToInstagram source={{ motion_id: motionId, version: shown.n }}/>
         {onOpenPreview ? <button className="btn btn-sm btn-secondary" onClick={onOpenPreview}><Icon name="eye" size={15}/>Open in Preview</button> : null}
         {onEditAgain ? <button className="btn btn-sm btn-ghost" onClick={onEditAgain}><Icon name="edit" size={15}/>Edit again</button> : null}
       </div>

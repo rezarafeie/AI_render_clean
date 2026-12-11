@@ -1,4 +1,5 @@
 import React from "react";
+import { PublishToInstagram } from "../direct/DirectPublish";
 import { api, StudioProject } from "../api";
 import { AuthenticatedMedia } from "../AuthenticatedMedia";
 import { Icon } from "../components/Icon";
@@ -56,6 +57,7 @@ export function RenderCard({ project, sourceUrl, startedAt, compact, onOpenPrevi
 
     {view.phase === "done" && output ? <div className="rc-actions">
       <button className="btn btn-sm" onClick={() => void api.downloadAuthenticated(output, `${project.title || "video"}.mp4`)}><Icon name="download" size={15}/>Download</button>
+      <PublishToInstagram source={{ project_id: project.id }}/>
       <button className="btn btn-sm btn-secondary" onClick={onOpenPreview}><Icon name="eye" size={15}/>Open in Preview</button>
       <button className="btn btn-sm btn-ghost" onClick={onEditAgain}><Icon name="edit" size={15}/>Edit again</button>
     </div> : null}

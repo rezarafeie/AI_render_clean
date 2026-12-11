@@ -999,3 +999,23 @@ a.pe-tool { text-decoration: none; }
 .rc-progress { grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .rc-frames { overflow: hidden; min-width: 0; }
 .rc-frames img { flex: 1 1 0; min-width: 0; width: 0; }
+
+/* «انتشار در اینستاگرام» (DirectGPT) */
+.dp-sheet { display: grid; gap: var(--space-4); padding: var(--space-4); max-width: 560px; }
+.dp-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.dp-head h2 { margin: 0; font-size: 1.05rem; }
+.dp-head small { color: var(--text-muted); width: 100%; }
+.dp-option { display: grid; gap: 4px; text-align: start; padding: var(--space-3) var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg);
+  background: var(--surface); color: inherit; cursor: pointer; font: inherit; }
+.dp-option:hover:not(:disabled) { border-color: var(--text); }
+.dp-option:disabled { opacity: .6; cursor: default; }
+.dp-option b { display: flex; align-items: center; gap: 8px; }
+.dp-option small { color: var(--text-muted); }
+.dp-form { display: grid; gap: var(--space-3); }
+.dp-form label { display: grid; gap: 6px; font-size: .9rem; }
+.dp-form label.dp-switch, .dp-form label.dp-chip { display: flex; align-items: center; gap: 8px; }
+.dp-row { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; }
+.dp-row > .input { flex: 1; min-width: 140px; }
+.dp-chip { padding: 6px 12px; border: 1px solid var(--border-subtle); border-radius: 999px; cursor: pointer; }
+.dp-smart { display: grid; gap: var(--space-3); margin: 0; padding: var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); }
+.dp-error { color: var(--danger); margin: 0; }

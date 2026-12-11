@@ -1,6 +1,7 @@
 import React from "react";
 import hermesApi from "../services/hermesApi";
 import { message } from "../pages/hermes/hermesUtils";
+import { DirectConnectCard } from "../direct/DirectPublish";
 
 type Status = { configured: boolean; enabled: boolean; applications: string[] };
 type Conn = { application: string; name: string; connected: boolean; status: string };
@@ -199,6 +200,7 @@ export function IntegrationsSettings() {
   return <section className="set-section conn" id="integrations" aria-labelledby="set-integrations" aria-busy={!!busy || checking}>
     <h2 id="set-integrations">سرویس‌های متصل</h2>
     <p className="set-hint">حساب‌ها را از صفحهٔ مجوز خودِ سرویس وصل کنید. گذرواژه و کلید API هرگز اینجا خواسته نمی‌شود.</p>
+    <div className="conn-list"><DirectConnectCard/></div>
     {error ? <p role="alert">{error}</p> : null}
     {notice ? <p role="status">{notice}</p> : null}
     {status && !status.configured ? <div className="notice" role="status"><b>نیاز به تنظیم سرور</b>

@@ -1,4 +1,5 @@
 import React from "react";
+import { DirectCallback } from "./direct/DirectPublish";
 import { initializeTheme } from "./theme";
 import { applyLang } from "./i18n/lang";
 import { startTranslator } from "./i18n/translate";
@@ -98,6 +99,7 @@ const ManualPanel = React.lazy(() => import("./panel/Panel"));
 
 function App() {
   return <BrowserRouter><AppFeatures/><AppErrorBoundary><SessionBootstrap><AuthProvider><JobCacheProvider><React.Suspense fallback={<LoadingSpinner/>}><Routes>
+    <Route path="/integrations/direct/callback" element={<RequireAuth><DirectCallback/></RequireAuth>}/>
     <Route path="/telegram/link" element={<RequireAuth><TelegramLink/></RequireAuth>}/>
     <Route path="/login" element={<GuestRoute><Login/></GuestRoute>}/>
     <Route path="/signup" element={<GuestRoute><Signup/></GuestRoute>}/>

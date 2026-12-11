@@ -241,7 +241,9 @@ app.include_router(admin_manage.router)
 from app.routers.telegram_studio import router as telegram_studio_router
 app.include_router(telegram_studio_router)
 from app.routers import hub_api as _hub_api      # Rafiei Hub API (server to server; its own shared-secret check)
+from app.routers import direct_link as _direct_link   # DirectGPT: publish to Instagram with smart comment / DM
 app.include_router(_hub_api.router)
+app.include_router(_direct_link.router)
 from app.routers import agent_proxy as _agent_proxy
 app.include_router(_agent_proxy.router)
 app.include_router(_agent_proxy.admin_router)
@@ -295,7 +297,8 @@ async def auth_middleware(request: Request, call_next):
         "/integrations/telegram/webhook",
         "/integrations/premiere/bridge/pending",
         "/integrations/premiere/bridge/pair",
-    } or (request.method in {"GET", "HEAD"} and re.fullmatch(r"/integrations/telegram/media/[A-Za-z0-9_-]{43}", path)) or re.fullmatch(r"/jobs/[0-9a-f]{12}/premiere/bridge/receipt", path):
+    } or (request.method in {"GET", "HEAD"} and re.fullmatch(r"/integrations/telegram/media/[A-Za-z0-9_-]{43}", path)) \
+            or (request.method in {"GET", "HEAD"} and re.fullmatch(r"/integrations/direct/media/[A-Za-z0-9_-]{43}\.mp4", path)) or re.fullmatch(r"/jobs/[0-9a-f]{12}/premiere/bridge/receipt", path):
         return await call_next(request)
     header = request.headers.get("Authorization", "")
     from app.media_session import COOKIE, allowed as media_cookie_allowed

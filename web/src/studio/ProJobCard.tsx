@@ -1,4 +1,5 @@
 import React from "react";
+import { PublishToInstagram } from "../direct/DirectPublish";
 import { api } from "../api";
 import { AuthenticatedMedia } from "../AuthenticatedMedia";
 import { Icon } from "../components/Icon";
@@ -72,6 +73,7 @@ export function ProJobCard({ data, startedAt, conversationId, sourceUrl }: { dat
 
     {video && !silent ? <div className="rc-actions">
       <button className="btn btn-sm" onClick={() => void api.downloadAuthenticated(video, `editorgpt-pro-${data.job_id || "video"}.mp4`)}><Icon name="download" size={15}/>دانلود</button>
+      {conversationId && data.attachment_id ? <PublishToInstagram source={{ conversation_id: conversationId, attachment_id: String(data.attachment_id) }}/> : null}
     </div> : null}
   </article>;
 }
