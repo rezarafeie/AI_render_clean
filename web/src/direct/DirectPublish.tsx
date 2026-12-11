@@ -139,16 +139,21 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [suggestion, busy]);
+  const [writeError, setWriteError] = React.useState("");
+  const write = React.useCallback(() => {
+    setWriteError(""); setSuggestion(null); setSuggestStart(Date.now());
+    api.directSuggest(source).then(value => {
+      if (!value.caption?.trim()) throw new Error("نوشتن کپشن انجام نشد.");
+      setSuggestion(value); setCaption(value.caption); setKeyword(value.keyword); setDm(value.message); setPromise(value.promise);
+      setSmart(!!value.keyword); setFollow(!!value.follow_gate);
+      if (value.button?.url) { setButton("link"); setUrl(value.button.url); setLabel(value.button.label); }
+    }).catch(e => setWriteError(clean(e)));          // never a fake empty suggestion: the handoff stays locked until a real caption exists
+  }, [source]);
   React.useEffect(() => {
     if (!status?.connected || suggestionLoaded.current) return;
     suggestionLoaded.current = true;
-    setSuggestStart(Date.now());
-    api.directSuggest(source).then(value => {
-      setSuggestion(value); setCaption(c => c || value.caption); setKeyword(k => k || value.keyword); setDm(m => m || value.message); setPromise(p => p || value.promise);
-      setSmart(!!value.keyword); setFollow(!!value.follow_gate);
-      if (value.button?.url) { setButton("link"); setUrl(value.button.url); setLabel(value.button.label); }
-    }).catch(() => setSuggestion({ title: "", caption: "", keyword: "", promise: "", message: "", public_replies: [] }));
-  }, [status, source]);
+    write();
+  }, [status, write]);
 
   // follow a quick publish until it is published / scheduled / failed: every 3 s, then every 30 s after 15 minutes
   React.useEffect(() => {
@@ -175,7 +180,8 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     const tab = window.open("about:blank", "_blank");            // opened inside the click, so it is not blocked as a pop-up
     const sending = window.setTimeout(() => setHandoffStep(2), 900);
     try {
-      const value = await api.directHandoff({ source, caption: caption || suggestion?.caption || "", title: suggestion?.title || "", inbox_id: page || undefined,
+      if (!suggestion?.caption?.trim()) throw new Error("کپشن هنوز آماده نیست.");
+      const value = await api.directHandoff({ source, suggestion_id: suggestion.suggestion_id || "", caption: suggestion.caption, title: suggestion.title || "", inbox_id: page || undefined,
         suggestion: suggestion?.keyword ? { keyword: suggestion.keyword, message: suggestion.message, message2: suggestion.message2 || "", promise: suggestion.promise,
           public_replies: suggestion.public_replies, follow_gate: !!suggestion.follow_gate, button: suggestion.button || undefined } : undefined });
       window.clearTimeout(sending); setHandoffStep(3);
@@ -216,7 +222,7 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     try {
       const smartDm = kind === "reel" && smart ? { keyword: keyword.trim(), message: dm.trim(), message2: suggestion?.message2 || "", promise: promise.trim(), public_replies: suggestion?.public_replies || [], follow_gate: follow,
         button: button === "link" ? { type: "link", url, label: label.trim() } : button === "flow" ? { type: "flow", flow_id: flow, label: label.trim() } : undefined } : undefined;
-      setJob(await api.directPost({ source, inbox_id: page, content_type: kind, caption, title: suggestion?.title || "", publish_at: publishAt(), smart_dm: smartDm }));
+      setJob(await api.directPost({ source, suggestion_id: suggestion?.suggestion_id || "", inbox_id: page, content_type: kind, caption, title: suggestion?.title || "", publish_at: publishAt(), smart_dm: smartDm }));
     } catch (e) { setError(clean(e)); } finally { setBusy(""); }
   };
 
@@ -261,7 +267,10 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
       const current = writing.filter(w => elapsed >= w.at).length - 1;
       const sendingNow = busy === "handoff";
       return <div className="dp-main">
-        {!suggestion || sendingNow ? <div className="dp-progress" role="status" aria-live="polite">
+        {writeError && !sendingNow ? <div className="dp-progress" role="alert">
+          <b>نوشتن کپشن و پیشنهاد دایرکت انجام نشد</b><p className="dp-dm">{writeError}</p>
+          <button type="button" className="btn btn-secondary" onClick={write}>تلاش دوباره</button>
+        </div> : !suggestion || sendingNow ? <div className="dp-progress" role="status" aria-live="polite">
           <div className="dp-progress-head"><b>{sendingNow ? "در حال فرستادن به دایرکت جی‌پی‌تی" : "دارم پست را برایت آماده می‌کنم"}</b>
             <span dir="ltr">{fa(sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent)}٪</span></div>
           <div className="meter" style={{ ["--value" as string]: `${sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent}%` }} role="progressbar"
@@ -276,8 +285,8 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
           {!suggestion.keyword ? <p className="dp-dm">برای این ویدیو چیز مشخصی برای فرستادن در دایرکت پیدا نشد، پس فقط کپشن آماده شد. در دایرکت جی‌پی‌تی می‌توانی دایرکت هوشمند هم بسازی.</p> : null}
           {suggestion.keyword ? <p className="dp-dm">دایرکت هوشمند: هر کس <b>«{suggestion.keyword}»</b> کامنت کند{suggestion.promise ? <>، «{suggestion.promise}» را دایرکت می‌گیرد</> : <>، پیام را دایرکت می‌گیرد</>}.</p> : null}
         </div>}
-        <button type="button" className="btn btn-primary dp-cta" disabled={!!busy || !suggestion} onClick={() => void handoff()}>
-          <DirectLogo size={18}/>{sendingNow ? "در حال فرستادن…" : suggestion ? "باز کردن در دایرکت جی‌پی‌تی" : "در حال آماده‌سازی…"}</button>
+        <button type="button" className="btn btn-primary dp-cta" disabled={!!busy || !suggestion?.caption?.trim()} onClick={() => void handoff()}>
+          <DirectLogo size={18}/>{sendingNow ? "در حال فرستادن…" : suggestion ? "باز کردن در دایرکت جی‌پی‌تی" : writeError ? "اول کپشن آماده شود" : "در حال آماده‌سازی…"}</button>
         <button type="button" className="dp-quick-link" disabled={!!busy} onClick={() => setMode("quick")}>یا انتشار سریع از همین‌جا</button>
       </div>;
     }

@@ -427,6 +427,30 @@ async def _context(user: str, cid: str, title: str, video: Path) -> str:
     return "\n\n".join(parts) or "A short video made with EditorGPT."
 
 
+def _trace(record: dict) -> None:
+    """One JSON line per writer run / handoff / post in <JOBS_DIR>/direct_link/trace.jsonl, so a handoff can be traced back to the caption, the
+    suggestion and every checklist round that produced it (no tokens or keys here)."""
+    try:
+        import datetime
+        folder = Path(settings.JOBS_DIR) / "direct_link"
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "trace.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": datetime.datetime.now(datetime.timezone.utc).isoformat(), **record}, ensure_ascii=False) + "\n")
+    except Exception:
+        log.warning("direct trace not written", exc_info=True)
+
+
+def _film_title(video: Path) -> str:
+    for folder in list(video.parents)[:5]:
+        film = folder / "claude_motion.json"
+        if film.is_file():
+            try:
+                return str((json.loads(film.read_text(encoding="utf-8")).get("direction") or {}).get("title") or "").strip("«» ")
+            except Exception:
+                return ""
+    return ""
+
+
 _COMMON = {"عالی", "مرسی", "لایک", "بله", "آره", "ممنون", "خوب", "مرز"}
 
 
@@ -486,28 +510,46 @@ async def suggest(request: Request, body: Suggest):
     rule after two corrections drops its smart DM (a caption alone is better than a DM that promises nothing)."""
     user = _user(request)
     video, title, cid = await _resolve(user, body.source)
+    title = title or _film_title(video)
     from brain.llm import gateway_json
     context = await _context(user, cid, title, video)
-    value, problems = {}, ["no answer"]
+    sid = secrets.token_urlsafe(12)
+    rounds: list[dict] = []
+    value, problems, answered = {}, ["no answer"], False
     for attempt in range(3):
         prompt = context if attempt == 0 else (context + "\n\nYOUR PREVIOUS ANSWER:\n" + json.dumps(value, ensure_ascii=False)
                                                 + "\n\nFIX THESE RULE BREAKS and return the complete JSON again:\n- " + "\n- ".join(problems))
         try:
             result, _ = await asyncio.to_thread(gateway_json, SUGGEST, prompt, "engine_advisor", 2500)
-        except Exception:
-            log.warning("direct suggestion failed", exc_info=True)
-            continue
+        except Exception as exc:
+            log.warning("direct suggestion %s: round %d failed: %s", sid, attempt + 1, type(exc).__name__)
+            rounds.append({"round": attempt + 1, "error": type(exc).__name__})
+            if not answered:
+                continue                       # nothing usable yet: ask again
+            break                              # keep the last usable answer
+        answered = True
         value, problems = _check(result if isinstance(result, dict) else {})
-        if not problems:
+        rounds.append({"round": attempt + 1, "problems": problems, "caption": value.get("caption", "")[:400], "keyword": value.get("keyword", "")})
+        if not problems and value.get("caption"):
             break
-    if problems and value:
-        log.info("direct suggestion: smart DM dropped after corrections: %s", problems)
+        if not value.get("caption"):
+            problems = [*problems, "the caption is empty"]
+    if answered and problems and value.get("caption"):
+        # the checklist failed after the corrections: drop only the smart DM, keep the caption (without its keyword call to action)
         value, _ = _check({**value, "smart": False, "caption": re.sub(r"\n[^\n]*کامنت کن[^\n]*", "", str(value.get("caption") or ""))})
+        rounds.append({"dropped_smart_dm": True, "remaining_problems": problems})
+    caption = str(value.get("caption") or "").strip()
+    if not caption:
+        _trace({"kind": "suggestion", "id": sid, "user": user, "source": body.source.model_dump(exclude_none=True), "rounds": rounds, "result": None})
+        raise HTTPException(502, {"error": "writer_failed", "message": "نوشتن کپشن انجام نشد. دوباره امتحان کنید."})
     smart = bool(value.get("keyword"))
-    return {"title": str(value.get("title") or title or "")[:120], "caption": str(value.get("caption") or "")[:2200], "smart": smart,
-            "keyword": value.get("keyword") or "", "promise": value.get("promise") or "", "message": value.get("message") or "",
-            "message2": value.get("message2") or "", "button": value.get("button"), "public_replies": value.get("public_replies") or [],
-            "follow_gate": bool(value.get("follow_gate")) if smart else False}
+    out = {"suggestion_id": sid, "title": str(value.get("title") or title or "")[:120], "caption": caption[:2200], "smart": smart,
+           "keyword": value.get("keyword") or "", "promise": value.get("promise") or "", "message": value.get("message") or "",
+           "message2": value.get("message2") or "", "button": value.get("button"), "public_replies": value.get("public_replies") or [],
+           "follow_gate": bool(value.get("follow_gate")) if smart else False}
+    _trace({"kind": "suggestion", "id": sid, "user": user, "source": body.source.model_dump(exclude_none=True), "rounds": rounds, "result": out})
+    log.info("direct suggestion %s: %d round(s), smart DM %s", sid, len([r for r in rounds if "round" in r]), "on" if smart else "off")
+    return out
 
 
 # ── publishing ──────────────────────────────────────────────────────────────
@@ -524,6 +566,7 @@ class SmartDM(BaseModel):
 
 class Handoff(BaseModel):
     source: Source
+    suggestion_id: str = ""
     content_type: str = "reel"
     title: str = Field("", max_length=120)
     caption: str = Field("", max_length=2200)
@@ -533,6 +576,7 @@ class Handoff(BaseModel):
 
 class Post(BaseModel):
     source: Source
+    suggestion_id: str = ""
     inbox_id: str | None = None
     content_type: str = "reel"
     title: str = Field("", max_length=120)
@@ -572,15 +616,21 @@ def _job_view(value: dict) -> dict:
 async def handoff(request: Request, body: Handoff):
     user = _user(request)
     path, title, _ = await _resolve(user, body.source)
-    payload: dict = {"video_url": await _signed_url(path, user), "content_type": "story" if body.content_type == "story" else "reel",
-                     "title": (body.title or title or "")[:120]}
+    story = body.content_type == "story"
+    if not story and not body.caption.strip():
+        # never hand DirectGPT an empty post: the caption writer must have finished first
+        raise HTTPException(400, {"error": "caption_required", "message": "کپشن هنوز آماده نیست؛ صبر کنید تا نوشته شود یا دوباره امتحان کنید."})
+    payload: dict = {"video_url": await _signed_url(path, user), "content_type": "story" if story else "reel",
+                     "title": (body.title or title or _film_title(path) or "")[:120]}
     if body.caption.strip(): payload["caption"] = body.caption.strip()[:2200]
     if body.inbox_id: payload["inbox_id"] = str(body.inbox_id)
     suggestion = _dm(body.suggestion, full=True)
     if suggestion and payload["content_type"] == "reel": payload["suggestion"] = suggestion
     value = await _call(user, "POST", "/link/v1/handoffs", json_body=payload, headers={"Idempotency-Key": _key("handoff", path, body.caption, body.inbox_id or "")},
                         fallback="فرستادن ویدیو به دایرکت جی‌پی‌تی انجام نشد.")
-    log.info("direct handoff: user %s -> %s", user, value.get("id"))
+    log.info("direct handoff: user %s -> %s (suggestion %s)", user, value.get("id"), body.suggestion_id or "-")
+    _trace({"kind": "handoff", "id": value.get("id"), "user": user, "suggestion_id": body.suggestion_id, "title": payload.get("title"),
+            "caption": payload.get("caption", ""), "suggestion": payload.get("suggestion")})
     return _job_view(value)
 
 
@@ -589,7 +639,7 @@ async def publish(request: Request, body: Post):
     user = _user(request)
     path, title, _ = await _resolve(user, body.source)
     story = body.content_type == "story"
-    payload: dict = {"video_url": await _signed_url(path, user), "content_type": "story" if story else "reel", "title": (body.title or title or "")[:120]}
+    payload: dict = {"video_url": await _signed_url(path, user), "content_type": "story" if story else "reel", "title": (body.title or title or _film_title(path) or "")[:120]}
     if body.inbox_id: payload["inbox_id"] = str(body.inbox_id)
     if body.caption.strip() and not story: payload["caption"] = body.caption.strip()[:2200]
     if body.publish_at: payload["publish_at"] = body.publish_at
@@ -597,7 +647,9 @@ async def publish(request: Request, body: Post):
     if smart: payload["smart_dm"] = smart
     key = _key("post", path, body.inbox_id or "", body.publish_at or "", body.caption, json.dumps(smart or {}, sort_keys=True, ensure_ascii=False))
     value = await _call(user, "POST", "/link/v1/posts", json_body=payload, headers={"Idempotency-Key": key}, fallback="انتشار در دایرکت جی‌پی‌تی شروع نشد.")
-    log.info("direct post: user %s -> %s", user, value.get("id"))
+    log.info("direct post: user %s -> %s (suggestion %s)", user, value.get("id"), body.suggestion_id or "-")
+    _trace({"kind": "post", "id": value.get("id"), "user": user, "suggestion_id": body.suggestion_id, "title": payload.get("title"),
+            "caption": payload.get("caption", ""), "smart_dm": payload.get("smart_dm"), "publish_at": payload.get("publish_at")})
     return _job_view(value)
 
 
