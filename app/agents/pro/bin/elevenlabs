@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""elevenlabs - the studio's ElevenLabs voices, music and sound effects (the key stays on the studio's server; files land in this folder).
+
+usage:
+  elevenlabs voices                                   list the narrator voices (id, name, description)
+  elevenlabs tts [--voice ID] [--folder voice] LINE [LINE ...]
+                                                      Persian speech, one take for all lines, one wav per line with each word's time
+                                                      (--lines-file FILE: one line per row instead of LINE arguments)
+  elevenlabs stt FILE [--language fa]                 transcript with sentence and word times -> transcripts/<name>.json
+  elevenlabs music [--seconds 30] PROMPT              a generated music track -> audio/
+  elevenlabs music-library [--pick LABEL]             the studio's music library (no --pick: list labels; --pick: copy one into audio/)
+  elevenlabs sfx [--seconds 1.5] PROMPT [PROMPT ...]  sound effects -> audio/
+Every command prints its result as JSON. Paths are relative to this run's folder.
+"""
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+APP = os.environ.get("EDITORGPT_APP", "http://editor.rafiei.co:8000")
+TOKEN = os.environ.get("EDITORGPT_RUN_TOKEN", "")
+WORK = os.environ.get("EDITORGPT_WORK", os.getcwd())
+
+
+def call(name, args):
+    request = urllib.request.Request(APP + "/internal/pro/tool", data=json.dumps({"name": name, "args": args}).encode(),
+                                     headers={"x-pro-token": TOKEN, "Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # the studio is reached directly, never through the web proxy
+    try:
+        with opener.open(request, timeout=900) as response:
+            value = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        sys.exit(f"elevenlabs: the studio refused the request (HTTP {exc.code}): {exc.read()[:300].decode('utf-8', 'replace')}")
+    if not value.get("ok"):
+        sys.exit("elevenlabs: " + str(value.get("error")))
+    return value.get("result") or {}
+
+
+def inside(path):
+    full = os.path.realpath(os.path.join(os.getcwd(), path))
+    root = os.path.realpath(WORK)
+    if not (full == root or full.startswith(root + os.sep)):
+        sys.exit(f"elevenlabs: {path} must be inside {root}")
+    return os.path.relpath(full, root)
+
+
+def option(argv, name, default=None):
+    if name in argv:
+        i = argv.index(name)
+        if i + 1 >= len(argv):
+            sys.exit(f"elevenlabs: {name} needs a value")
+        value = argv[i + 1]
+        del argv[i:i + 2]
+        return value
+    return default
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0 if argv else 2
+    if not TOKEN:
+        sys.exit("elevenlabs: not available in this environment")
+    command, rest = argv[0], argv[1:]
+    if command == "voices":
+        result = call("voices", {})
+    elif command == "tts":
+        voice, folder, lines_file = option(rest, "--voice", ""), option(rest, "--folder", "voice"), option(rest, "--lines-file")
+        lines = rest
+        if lines_file:
+            with open(lines_file, encoding="utf-8") as handle:
+                lines = [row.strip() for row in handle if row.strip()]
+        if not lines:
+            sys.exit("elevenlabs tts: give the lines to speak")
+        result = call("tts", {"lines": lines, "voice_id": voice, "folder": inside(folder) if folder else "voice"})
+    elif command == "stt":
+        language = option(rest, "--language", "fa")
+        if len(rest) != 1:
+            sys.exit("elevenlabs stt: give one audio or video file")
+        result = call("stt", {"path": inside(rest[0]), "language": language})
+    elif command == "music":
+        seconds = float(option(rest, "--seconds", "30"))
+        if not rest:
+            sys.exit("elevenlabs music: describe the music")
+        result = call("music_generate", {"prompt": " ".join(rest), "seconds": seconds})
+    elif command == "music-library":
+        result = call("music_library", {"pick": option(rest, "--pick", "")})
+    elif command == "sfx":
+        seconds = float(option(rest, "--seconds", "1.5"))
+        if not rest:
+            sys.exit("elevenlabs sfx: describe the sound")
+        result = call("sfx", {"items": [{"prompt": p, "seconds": seconds, "key": p[:40]} for p in rest]})
+    else:
+        sys.exit(f"elevenlabs: unknown command {command!r} (see elevenlabs --help)")
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

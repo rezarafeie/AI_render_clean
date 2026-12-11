@@ -1058,6 +1058,13 @@ def _t_sfx(claims: dict, args: dict) -> dict:
     return {"effects": made}
 
 
+def _t_voices(claims: dict, args: dict) -> dict:
+    """The narrator voices tts takes as voice_id (empty id = the studio's casting picks one for the text)."""
+    from brain import localize
+    return {"voices": [{"id": voice, "name": name, "description": note} for voice, name, note in localize.NARRATORS],
+            "note": "pass the id to tts as voice_id; an empty id lets the studio cast a voice for the text"}
+
+
 def re_slug(value: str) -> str:
     import re
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
@@ -1189,7 +1196,7 @@ def _t_compare_style(claims: dict, args: dict) -> dict:
 
 
 MEDIA_TOOLS = {"compare_style": _t_compare_style, "tts": _t_tts, "music_generate": _t_music_generate, "music_library": _t_music_library, "sfx": _t_sfx, "image_generate": _t_image_generate,
-               "stt": _t_stt, "web_read": _t_web_read, "fonts": _t_fonts, "brand_profile": _t_brand, "person_matte": _t_person_matte, "qc_report": _t_qc}
+               "stt": _t_stt, "voices": _t_voices, "web_read": _t_web_read, "fonts": _t_fonts, "brand_profile": _t_brand, "person_matte": _t_person_matte, "qc_report": _t_qc}
 
 
 # ── admin: every Pro run, its cost and what the agent did ───────────────────

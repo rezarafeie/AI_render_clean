@@ -420,8 +420,11 @@ PACKAGE_PROXY = {k: _PROXY for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy",
     {k: "editor.rafiei.co,localhost,127.0.0.1" for k in ("NO_PROXY", "no_proxy")} if _PROXY else {}
 
 
-RAW_NOTE = ("This machine has 2 CPU cores and no GPU. To render a Remotion project on a fast cloud server (RunPod, 8 vCPU) instead, "
-            "the command `cloud-render` is available (run `cloud-render --help`).")
+RAW_NOTE = ("This machine has 2 CPU cores and no GPU. Installed and ready (no install needed): ffmpeg/ffprobe 7.1; Remotion 4.0.536 as a starter "
+            "project with node_modules in /opt/remotion (read its README.md); HyperFrames 0.8.161 (`hyperframes --help`); Chromium; faster-whisper, "
+            "OpenCV and MediaPipe in python3. Persian/Latin display fonts are installed system-wide (fc-list; files and catalog in /opt/fonts). "
+            "`elevenlabs` gives ElevenLabs speech, transcription, music and sound effects (`elevenlabs --help`). To render a Remotion project on a "
+            "fast cloud server (RunPod, 8 vCPU) instead, the command `cloud-render` is available (run `cloud-render --help`).")
 
 
 MEDIA = {".mp4", ".mov", ".webm", ".mkv", ".gif", ".mp3", ".wav", ".m4a"}

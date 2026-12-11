@@ -1,0 +1,3 @@
+#!/bin/sh
+# HyperFrames 0.8.161 (installed in /opt/hyperframes): HTML video compositions, rendered with this container's Chromium.
+exec node /opt/hyperframes/node_modules/.bin/hyperframes "$@"
