@@ -5,35 +5,38 @@ export const config = {
 };
 
 const ALLOWED = [
-  { method: "GET", pattern: /^v1\/voices$/ },
-  { method: "GET", pattern: /^v2\/voices$/ },
-  { method: "GET", pattern: /^v1\/models$/ },
+  { method: "GET", pattern: /^v[12]\/voices$/ },
+  { method: "GET", pattern: /^v1\/shared-voices$/ },
   { method: "GET", pattern: /^v1\/user\/subscription$/ },
   { method: "POST", pattern: /^v1\/speech-to-text$/ },
   { method: "POST", pattern: /^v1\/text-to-speech\/[A-Za-z0-9_-]{3,100}$/ },
   { method: "POST", pattern: /^v1\/text-to-speech\/[A-Za-z0-9_-]{3,100}\/with-timestamps$/ },
-  // Voice cloning: creating an Instant Voice Clone from the person's own recording. Editing or deleting voices stays blocked (the account's voices cannot be removed through the relay).
-  { method: "POST", pattern: /^v1\/voices\/add$/ },
+  // Sound effects (the studio's SFX for Vox films and the Pro / Claude engines).
+  { method: "POST", pattern: /^v1\/sound-generation$/ },
 ];
 
-const VOICE_QUERY = new Set([
-  "page_size", "next_page_token", "search", "language", "accent", "gender",
-  "age", "category", "voice_type", "sort", "sort_direction", "use_cases",
-  "high_quality", "include_total_count", "voice_ids", "collection_id",
-  "fine_tuning_state", "include_custom_rates", "include_live_moderated",
-  "min_notice_period_days",
+const CATALOG_QUERY = new Set([
+  "language", "locale", "page_size", "page", "next_page_token", "search",
+  "category", "gender", "age", "accent", "use_cases", "descriptives",
+  "featured", "sort", "voice_type", "collection_id", "include_total_count",
 ]);
 
-function upstreamUrl(req, path) {
+export function upstreamUrl(path, query = {}) {
   const target = new URL(`https://api.elevenlabs.io/${path}`);
-  const query = new URL(req.url || "/", "https://relay.invalid").searchParams;
-  const allowed = path === "v2/voices" ? VOICE_QUERY
-    : path === "v1/voices" ? new Set(["show_legacy"]) : new Set();
-  for (const [key, value] of query) {
-    if (allowed.has(key)) target.searchParams.append(key, value);
+  if (/^v[12]\/voices$|^v1\/shared-voices$/.test(path)) {
+    for (const [key, value] of Object.entries(query)) {
+      if (!CATALOG_QUERY.has(key)) continue;
+      for (const item of Array.isArray(value) ? value : [value]) {
+        if (typeof item === "string" && item.length <= 500) target.searchParams.append(key, item);
+      }
+    }
+  }
+  if (path === "v1/sound-generation" && typeof query.output_format === "string" && /^[a-z0-9_]{3,40}$/.test(query.output_format)) {
+    target.searchParams.set("output_format", query.output_format);
   }
   return target;
 }
+
 function requestKey(req) {
   const value = req.headers["xi-api-key"];
   return Array.isArray(value) ? value[0] : value;
@@ -75,14 +78,13 @@ export default async function handler(req, res) {
     }
 
     const options = { method, headers, signal: AbortSignal.timeout(290_000) };
-    if (method === "POST") {
+    if (method !== "GET" && method !== "HEAD") {
       options.body = Readable.toWeb(req);
       options.duplex = "half";
     }
 
-    const upstream = await fetch(upstreamUrl(req, path), options);
+    const upstream = await fetch(upstreamUrl(path, req.query), options);
     copyResponseHeaders(upstream, res);
-    if (method === "GET") res.setHeader("cache-control", "private, no-store");
     res.status(upstream.status);
     if (!upstream.body) return res.end();
     Readable.fromWeb(upstream.body).pipe(res);
