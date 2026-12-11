@@ -514,6 +514,8 @@ async def run(job: dict) -> None:
                  "EDITORGPT_APP": APP, "EDITORGPT_RUN_TOKEN": job["token"], "EDITORGPT_WORK": str(work)},
             resume=job.get("resume") or None,
             include_partial_messages=True,
+            # The SDK's 1 MB default for one CLI message stopped a run when Claude opened a 4.5 MB frame (2026-12-11): an image read is one message.
+            max_buffer_size=64 * 1024 * 1024,
         )
     else:
         options = ClaudeAgentOptions(
@@ -532,6 +534,7 @@ async def run(job: dict) -> None:
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "MCP_TOOL_TIMEOUT": "900000", "BASH_DEFAULT_TIMEOUT_MS": "600000", "BASH_MAX_TIMEOUT_MS": "1800000", "DISABLE_AUTOUPDATER": "1", "REMOTION_BROWSER_EXECUTABLE": os.environ.get("REMOTION_BROWSER_EXECUTABLE", "")},
           resume=job.get("resume") or None,
           include_partial_messages=True,
+          max_buffer_size=64 * 1024 * 1024,
       )
     live = {"text": "", "id": None, "sent": 0.0, "tools": {}, "images": {}, "root": str(work)}
     status, error, session, turns, cost, reason = "failed", None, None, None, None, None
