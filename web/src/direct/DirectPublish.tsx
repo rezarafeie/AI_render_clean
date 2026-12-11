@@ -131,9 +131,18 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     return () => { live = false; };
   }, []);
   const suggestionLoaded = React.useRef(false);
+  const [suggestStart, setSuggestStart] = React.useState(0);
+  const [handoffStep, setHandoffStep] = React.useState(0);       // 1 secure link, 2 sending, 3 opening the publish page
+  const [now, setNow] = React.useState(Date.now());
+  React.useEffect(() => {
+    if (suggestion && !busy) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [suggestion, busy]);
   React.useEffect(() => {
     if (!status?.connected || suggestionLoaded.current) return;
     suggestionLoaded.current = true;
+    setSuggestStart(Date.now());
     api.directSuggest(source).then(value => {
       setSuggestion(value); setCaption(c => c || value.caption); setKeyword(k => k || value.keyword); setDm(m => m || value.message); setPromise(p => p || value.promise);
     }).catch(() => setSuggestion({ title: "", caption: "", keyword: "", promise: "", message: "", public_replies: [] }));
@@ -160,15 +169,18 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
   };
 
   const handoff = async () => {
-    setBusy("handoff"); setError("");
+    setBusy("handoff"); setError(""); setHandoffStep(1);
     const tab = window.open("about:blank", "_blank");            // opened inside the click, so it is not blocked as a pop-up
+    const sending = window.setTimeout(() => setHandoffStep(2), 900);
     try {
       const value = await api.directHandoff({ source, caption: caption || suggestion?.caption || "", title: suggestion?.title || "", inbox_id: page || undefined,
         suggestion: (keyword || suggestion?.keyword) ? { keyword: keyword || suggestion?.keyword, message: dm || suggestion?.message || "", public_replies: suggestion?.public_replies || [], follow_gate: false } : undefined });
+      window.clearTimeout(sending); setHandoffStep(3);
       if (value.open_url) { if (tab) tab.location.href = value.open_url; else window.open(value.open_url, "_blank"); }
       else tab?.close();
+      await new Promise(resolve => window.setTimeout(resolve, 600));
       setJob(value);
-    } catch (e) { tab?.close(); setError(clean(e)); } finally { setBusy(""); }
+    } catch (e) { window.clearTimeout(sending); tab?.close(); setError(clean(e)); } finally { setBusy(""); setHandoffStep(0); }
   };
 
   const days = React.useMemo(() => Array.from({ length: 60 }, (_, i) => {
@@ -230,13 +242,38 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     if (!pages.length) return <div style={{ display: "grid", gap: 12 }}>
       <p>در فضای کاری «{status.workspace?.name}» هنوز پیج اینستاگرامی وصل نیست. اول در دایرکت جی‌پی‌تی پیج را وصل کنید.</p>
       <a className="btn btn-secondary" href="https://direct.rafiei.co/app" target="_blank" rel="noreferrer">رفتن به دایرکت جی‌پی‌تی</a></div>;
-    if (mode === "choose") return <div style={{ display: "grid", gap: 10 }}>
-      <button type="button" className="dp-option" disabled={!!busy || !suggestion} onClick={() => void handoff()}>
-        <b>{busy === "handoff" ? "در حال فرستادن…" : "باز کردن در دایرکت جی‌پی‌تی"} <span className="badge">پیشنهادی</span></b>
-        <small>{suggestion ? "پیج، کپشن و دایرکت هوشمند را آنجا تنظیم کن." : "در حال نوشتن کپشن و پیشنهاد دایرکت…"}</small></button>
-      <button type="button" className="dp-option" disabled={!!busy} onClick={() => setMode("quick")}>
-        <b>انتشار سریع</b><small>همین‌جا پیج، کپشن و دایرکت هوشمند را بزن و منتشر کن؛ از ادیتور بیرون نمی‌روی.</small></button>
-    </div>;
+    if (mode === "choose") {
+      const elapsed = suggestStart ? (now - suggestStart) / 1000 : 0;
+      const writing = [
+        { at: 0, text: "خواندن درخواست و محتوای ویدیو" },
+        { at: 2.5, text: "نوشتن کپشن و هشتگ‌ها" },
+        { at: 7, text: "پیشنهاد کلمهٔ کلیدی و پیام دایرکت" },
+        { at: 12, text: "مرتب کردن پیشنهادها" },
+      ];
+      const sendingSteps = ["آماده‌سازی لینک امن ویدیو", "فرستادن ویدیو و کپشن به دایرکت جی‌پی‌تی", "باز کردن صفحهٔ انتشار در تب جدید"];
+      const writePercent = suggestion ? 100 : Math.min(92, Math.round(92 * (1 - Math.exp(-elapsed / 7))));
+      const current = writing.filter(w => elapsed >= w.at).length - 1;
+      const sendingNow = busy === "handoff";
+      return <div className="dp-main">
+        {!suggestion || sendingNow ? <div className="dp-progress" role="status" aria-live="polite">
+          <div className="dp-progress-head"><b>{sendingNow ? "در حال فرستادن به دایرکت جی‌پی‌تی" : "دارم پست را برایت آماده می‌کنم"}</b>
+            <span dir="ltr">{fa(sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent)}٪</span></div>
+          <div className="meter" style={{ ["--value" as string]: `${sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent}%` }} role="progressbar"
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent}/>
+          <ol className="dp-steps">{(sendingNow ? sendingSteps.map((text, n) => ({ text, state: n + 1 < handoffStep ? "done" : n + 1 === handoffStep ? "active" : "todo" }))
+            : writing.map((w, n) => ({ text: w.text, state: n < current ? "done" : n === current ? "active" : "todo" }))).map(step =>
+            <li key={step.text} data-state={step.state}><span aria-hidden="true">{step.state === "done" ? "✓" : step.state === "active" ? <span className="spinner dp-spin"/> : "•"}</span>{step.text}</li>)}</ol>
+          {!sendingNow && elapsed > 20 ? <small className="set-hint">کمی بیشتر از معمول طول کشیده؛ هنوز در حال نوشتن است.</small> : null}
+        </div> : <div className="dp-ready">
+          <div className="dp-ready-head"><b>پست آماده است</b><small>در دایرکت جی‌پی‌تی همه را می‌توانی ویرایش کنی.</small></div>
+          {suggestion.caption ? <p className="dp-caption bidi" dir="auto">{suggestion.caption}</p> : null}
+          {suggestion.keyword ? <p className="dp-dm">دایرکت هوشمند: هر کس <b>«{suggestion.keyword}»</b> کامنت کند{suggestion.promise ? <>، «{suggestion.promise}» را دایرکت می‌گیرد</> : <>، پیام را دایرکت می‌گیرد</>}.</p> : null}
+        </div>}
+        <button type="button" className="btn btn-primary dp-cta" disabled={!!busy || !suggestion} onClick={() => void handoff()}>
+          <DirectLogo size={18}/>{sendingNow ? "در حال فرستادن…" : suggestion ? "باز کردن در دایرکت جی‌پی‌تی" : "در حال آماده‌سازی…"}</button>
+        <button type="button" className="dp-quick-link" disabled={!!busy} onClick={() => setMode("quick")}>یا انتشار سریع از همین‌جا</button>
+      </div>;
+    }
     return <form className="dp-form" onSubmit={e => { e.preventDefault(); void quick(); }}>
       <label>پیج<select className="input" value={page} onChange={e => setPage(e.target.value)}>
         {pages.map(p => <option key={p.id} value={p.id}>@{p.username || p.name}</option>)}</select></label>
