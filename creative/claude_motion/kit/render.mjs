@@ -21,12 +21,45 @@ try {
       console.log('STILL', t);
     }
   } else {
-    let last = -1;
-    await renderMedia({composition, serveUrl, codec: 'h264', crf: 18, pixelFormat: 'yuv420p', muted: true, outputLocation: rest[0] || 'out/video.mp4', browserExecutable,
+    // A long video is rendered in chunks, each with its own fresh browser, then joined without re-encoding: one browser rendering minutes of glass/blur over
+    // video slowly fills the worker's memory until the Pod dies silently (2026-12-11: three cloud attempts died at 30-55% of a 126 s reel). A chunk that
+    // fails is tried again; what was already rendered is kept.
+    const output = rest[0] || 'out/video.mp4';
+    const total = composition.durationInFrames;
+    const step = Number(process.env.REMOTION_CHUNK_FRAMES || 900);
+    const options = {composition, serveUrl, codec: 'h264', crf: 18, pixelFormat: 'yuv420p', muted: true, browserExecutable,
       concurrency: Number(process.env.REMOTION_CONCURRENCY || 2),
       // Remotion sizes its video cache from the HOST's memory, not the container's limit: on a small worker pod that gets the render killed (out-of-memory). Fixed caps keep it inside the pod.
-      offthreadVideoCacheSizeInBytes: Number(process.env.REMOTION_VIDEO_CACHE_MB || 320) * 1024 * 1024, mediaCacheSizeInBytes: 256 * 1024 * 1024, offthreadVideoThreads: 1,
-      onProgress: ({progress}) => { const p = Math.floor(progress * 20) * 5; if (p !== last) { last = p; console.log('PROGRESS', p); } }});
+      offthreadVideoCacheSizeInBytes: Number(process.env.REMOTION_VIDEO_CACHE_MB || 320) * 1024 * 1024, mediaCacheSizeInBytes: 256 * 1024 * 1024, offthreadVideoThreads: 1};
+    let last = -1;
+    const report = (done) => { const p = Math.floor(done / total * 20) * 5; if (p !== last) { last = p; console.log('PROGRESS', p); } };
+    if (total <= step) {
+      await renderMedia({...options, outputLocation: output, onProgress: ({progress}) => report(progress * total)});
+    } else {
+      const { execFileSync } = await import('child_process');
+      const dir = path.join(path.dirname(output), 'chunks');
+      fs.mkdirSync(dir, {recursive: true});
+      const parts = [];
+      for (let first = 0; first < total; first += step) {
+        const end = Math.min(first + step, total) - 1;
+        const part = path.join(dir, `c_${String(first).padStart(6, '0')}.mp4`);
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await renderMedia({...options, outputLocation: part, frameRange: [first, end],
+              onProgress: ({progress}) => report(first + progress * (end - first + 1))});
+            break;
+          } catch (error) {
+            if (attempt >= 3) throw error;
+            console.log('CHUNK_RETRY', first, attempt, String(error && error.message || error).slice(0, 200));
+          }
+        }
+        parts.push(part);
+      }
+      const list = path.join(dir, 'list.txt');
+      fs.writeFileSync(list, parts.map((p) => `file '${path.resolve(p)}'`).join('\n') + '\n');
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', output], {stdio: 'inherit'});
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
     console.log('DONE');
   }
 } catch (error) {
