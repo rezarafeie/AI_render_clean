@@ -33,8 +33,11 @@ export function RenderCard({ project, sourceUrl, startedAt, compact, onOpenPrevi
   const output = view.output ? `${api.studioOutputUrl(project.id)}?candidate=${Boolean(view.review)}&version=${encodeURIComponent(view.output)}` : undefined;
   const busy = view.phase === "queued" || view.phase === "rendering" || view.phase === "finalizing";
   const elapsed = useElapsed(startedAt, busy);
-  const version = String(view.output || "").match(/\/v(\d+)(?:_preview)?\.mp4(?:$|\?)/)?.[1] || project.current_version;
-  const fileVersion = Number(String(view.output || "").match(/talking_reel_v(\d+)\.mp4/)?.[1] || 0);
+  // the newest finished file names this card's version (a talking reel's output link carries no file name)
+  const files: string[] = (project.state as any)?.output_files || [];
+  const newest = Number(String(files[files.length - 1] || "").match(/_v(\d+)\.mp4$|^v(\d+)\.mp4$/)?.slice(1).find(Boolean) || 0);
+  const fileVersion = Number(String(view.output || "").match(/talking_reel_v(\d+)\.mp4/)?.[1] || 0) || (project.engine === "talking" && view.phase === "done" ? newest : 0);
+  const version = String(view.output || "").match(/\/v(\d+)(?:_preview)?\.mp4(?:$|\?)/)?.[1] || fileVersion || newest || project.current_version;
   const kept: string[] = fileVersion ? ((project.state as any)?.version_frames?.[String(fileVersion)] || []) : [];
   const status = useRenderStatus(project);
   const title = view.review ? "ویدیو آمادهٔ بررسی شماست" : view.phase === "done" ? "Your video is ready" : view.phase === "failed" ? "Rendering didn’t finish" : view.phase === "finalizing" ? "Finalizing your video" : "Rendering your video";
