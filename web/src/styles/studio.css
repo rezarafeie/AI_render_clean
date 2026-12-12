@@ -747,6 +747,8 @@ html[data-keyboard-open] .dock, html[data-keyboard-open] .studio[data-layout="mo
 
 /* The Edit tab as a phone editor: the picture stays on top, one row of tools under it, one tool's controls below */
 .editor-top { position: sticky; top: 0; z-index: 4; display: grid; gap: 4px; padding: 6px 0 0; background: var(--bg); }
+/* the side panel scrolls inside .ws-body (16px top padding): stuck at top 0 the bar left that strip open and the cards showed through above it */
+.ws-body .editor-top { top: -16px; padding-top: 22px; }
 .look-stage-wrap { display: grid; justify-items: center; }
 .look-stage { position: relative; overflow: hidden; border-radius: 12px; background: #000; aspect-ratio: 9 / 16; max-height: 32vh; }
 .look-stage video { display: block; }

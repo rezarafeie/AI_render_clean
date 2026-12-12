@@ -107,7 +107,7 @@ const zoneRect = (zone: string, t: number): Rect => {
 		const x = h.cx + h.half + 24;
 		return {x, y: Math.max(70, h.cy - h.fh * 1.0), w: Math.max(0, W - 24 - x), h: 560};
 	}
-	const y = CAPY + 190;
+	const y = CAPY + (STYLE.dense === true ? 175 : 190);
 	return {x: 60, y, w: 960, h: Math.max(0, Math.min(500, LOWER_END - y))};   // lower: under the captions, over the lap
 };
 const usable = (r: Rect) => r.w >= 200 && r.h >= 150;
@@ -133,14 +133,14 @@ const Look: React.FC = () => {
 	const a = 0.18 + 0.35 * burst;
 	return (
 		<>
-			<AbsoluteFill style={{background: `radial-gradient(ellipse 75% 60% at 50% 42%, rgba(0,0,0,0) 50%, rgba(${P.vig},0.45) 100%)`}} />
+			<AbsoluteFill style={{background: `radial-gradient(ellipse 75% 60% at 50% 42%, rgba(0,0,0,0) 50%, rgba(${P.vig},${STYLE.vig ?? 0.45}) 100%)`}} />
 			{STYLE.leaks !== false && (
 				<AbsoluteFill style={{mixBlendMode: 'screen', opacity: a}}>
 					<div style={{position: 'absolute', left: -300 + Math.sin(t * 0.4) * 120, top: -200 + Math.cos(t * 0.3) * 100, width: 900, height: 900, borderRadius: '50%', background: `radial-gradient(circle, rgba(${P.leak1},0.9), rgba(${P.leak1},0) 65%)`, filter: 'blur(30px)'}} />
 					<div style={{position: 'absolute', right: -350 + Math.cos(t * 0.5) * 120, bottom: 200 + Math.sin(t * 0.35) * 160, width: 1000, height: 1000, borderRadius: '50%', background: `radial-gradient(circle, rgba(${P.leak2},0.8), rgba(${P.leak2},0) 65%)`, filter: 'blur(40px)'}} />
 				</AbsoluteFill>
 			)}
-			<AbsoluteFill style={{background: 'linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0) 15%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.45) 100%)'}} />
+			<AbsoluteFill style={{background: `linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0) 15%, rgba(0,0,0,0) 55%, rgba(0,0,0,${STYLE.shade ?? 0.45}) 100%)`}} />
 			{STYLE.grain !== false && (
 				<svg width={W} height={H} style={{position: 'absolute', opacity: 0.08, mixBlendMode: 'overlay'}}>
 					<filter id="gr">
@@ -409,8 +409,11 @@ const CleanCaption: React.FC<{c: Cap}> = ({c}) => {
 	const out = prog(t, c.e - 0.16, 0.16, eio);
 	const chars = c.words.reduce((n, w) => n + w.t.length * (w.key ? 1.55 : 1), 0) + c.words.length * 2;
 	const k = Math.min(1, 900 / Math.max(1, chars * 0.54 * 56));
-	return (
-		<div style={{position: 'absolute', left: 90, width: W - 180, top: CAPY, display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'baseline', gap: `0 ${Math.round(16 * k + 4)}px`, direction: 'rtl', opacity: 1 - out, transform: `translateY(${-out * 18}px)`, filter: out > 0 ? `blur(${out * 8}px)` : undefined}}>
+	const backed = STYLE.dense === true;           // «پریمیوم موشن»: the caption sits on a dark glass plate, readable on any picture (a phone or a mount in front of the chest)
+	const words = (
+		<div style={{display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'baseline', gap: `0 ${Math.round(16 * k + 4)}px`, direction: 'rtl',
+			...(backed ? {maxWidth: W - 160, padding: '8px 30px 12px', borderRadius: 30, background: 'rgba(10,8,6,0.66)', backdropFilter: 'blur(12px)',
+				border: '1px solid rgba(255,255,255,0.10)', boxShadow: '0 10px 30px rgba(0,0,0,0.35)'} : {width: W - 180})}}>
 			{c.words.map((w, i) => {
 				const p = prog(t, w.s - 0.06, 0.3);
 				return (
@@ -419,6 +422,11 @@ const CleanCaption: React.FC<{c: Cap}> = ({c}) => {
 					</span>
 				);
 			})}
+		</div>
+	);
+	return (
+		<div style={{position: 'absolute', left: 0, width: W, top: CAPY, display: 'flex', justifyContent: 'center', opacity: 1 - out, transform: `translateY(${-out * 18}px)`, filter: out > 0 ? `blur(${out * 8}px)` : undefined}}>
+			{words}
 		</div>
 	);
 };
@@ -441,7 +449,7 @@ const PropView: React.FC<{p: {s: number; e: number; name: string; zone: string}}
 	if (!G || !usable(rect)) return null;
 	const k = (i: number) => (KW[String(i)] ?? p.s) - p.s;
 	return (
-		<div style={{position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, opacity: fade}}>
+		<div style={{position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, opacity: fade, overflow: STYLE.dense === true ? 'hidden' : undefined}}>
 			<G k={k} dur={p.e - p.s} w={rect.w} h={rect.h} />
 		</div>
 	);

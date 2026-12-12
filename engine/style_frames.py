@@ -192,7 +192,21 @@ def _talking_5(work: Path, fonts: Path, d: dict) -> tuple[list[str], str, str]:
     return [str(panel), str(vignette_png(work / "vignette.png"))], graph, ass
 
 
-BUILDERS = {"talking_1": _talking_1, "talking_2": _talking_2, "talking_3": _talking_3, "talking_4": _talking_4, "talking_5": _talking_5}
+def _premium(work: Path, fonts: Path, d: dict) -> tuple[list[str], str, str]:
+    """The premium full frame (both premium engines): the whole frame on the speaker with its warm cinematic grade and vignette and the small clean
+    caption. Its graphics are designed per video, so the preview does not invent one."""
+    from .talking_styles import talking_1 as t1
+    caption = (t1.phrases(d["caption"], 6) or [d["caption"]])[0]
+    plan = t1.ReelPlan(shots=[], captions=[{"start": 0, "end": 5, "text": caption}], duration=5)
+    ass = t1.build_ass(plan, "", [], "", "", fonts, moments=False, caption_font="Vazirmatn" if d["caption_font"] == "Vazirmatn" else None)
+    graph = (f"[0:v]{_crop(d['size'], 9 / 16)},scale={t1.W}:{t1.H}:flags=lanczos,"
+             "eq=contrast=1.08:saturation=1.08:gamma=0.97,colorbalance=rs=0.015:bs=-0.035:rm=0.02:bm=-0.03:rh=0.03:bh=-0.04[base];"
+             f"[1:v]format=rgba,colorchannelmixer=aa={max(0.55, d['vignette']):.3f}[vig];[base][vig]overlay=0:0")
+    return [str(t1.vignette_png(work / "vignette.png"))], graph, ass
+
+
+BUILDERS = {"talking_1": _talking_1, "talking_2": _talking_2, "talking_3": _talking_3, "talking_4": _talking_4, "talking_5": _talking_5,
+            "premium": _premium, "premium_motion": _premium}
 
 
 def render_mockup(video: Path, out: Path, *, style_id: str, at: float, hook: str, highlight: list[str] | None = None,

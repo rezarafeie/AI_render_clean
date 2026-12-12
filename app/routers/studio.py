@@ -58,13 +58,26 @@ def _kind(filename: str) -> str:
 _LIVE_FRAME = re.compile(r"s_\d+(?:\.\d+)?\.jpg")
 
 
+def _stills_dir(job) -> Path | None:
+    """Where the talking engine of this job writes its quality-check frames: Talking 5 in claude/, the premium engines in premium/ or premium_motion/."""
+    if not job:
+        return None
+    try:
+        from app import talking_reel
+        variant = talking_reel.load(job.dir).get("variant")
+    except Exception:
+        variant = None
+    name = variant if variant in ("premium", "premium_motion") else "claude"
+    return job.dir / "talking_reel_work" / name / "stills"
+
+
 def _live_frames(ref: str | None) -> list[str]:
-    """The reel's own frames the engine renders for its quality check (talking reels: claude/stills/s_<seconds>.jpg), in time order."""
+    """The reel's own frames the engine renders for its quality check (talking reels: <engine>/stills/s_<seconds>.jpg), in time order."""
     if not ref:
         return []
     try:
         job = jobstore.get(ref)
-        folder = job.dir / "talking_reel_work" / "claude" / "stills" if job else None
+        folder = _stills_dir(job)
         if not folder or not folder.is_dir():
             return []
         names = [p.name for p in folder.iterdir() if _LIVE_FRAME.fullmatch(p.name)]
@@ -887,7 +900,7 @@ async def live_frame(request: Request, project_id: str, name: str):
     try: project = await repo.get_project(project_id, _user(request))
     except KeyError: raise HTTPException(404, "project not found")
     job = jobstore.get(project.get("external_ref")) if project.get("external_ref") else None
-    path = (job.dir / "talking_reel_work" / "claude" / "stills" / name) if job else None
+    path = (_stills_dir(job) / name) if job else None
     if not path or not path.is_file():
         raise HTTPException(404, "frame not found")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
