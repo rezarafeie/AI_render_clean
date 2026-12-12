@@ -194,7 +194,9 @@ def await_result(spec, output, *, ledger, store, provider, on_progress=None, on_
             log.warning('cloud worker %s silent for %.0f s; its pod is deleted | pod as RunPod reports it: %s', spec.job_id, time.time() - float(current['created']),
                         _pod_snapshot(provider, current.get('pod_id')))
             raise WorkerStartupTimeout('Cloud worker did not start in time')
-        if stall_seconds and rendering_since is not None and not candidate and time.time() - progress_since > stall_seconds:
+        # from 90% on the worker stitches, encodes and uploads without a new percentage: it gets three times as long before it counts as stuck
+        patience = stall_seconds * 3 if stall_seconds and (progress_mark or 0) >= 90 else stall_seconds
+        if stall_seconds and rendering_since is not None and not candidate and time.time() - progress_since > patience:
             log.warning('cloud worker %s made no progress for %.0f s (stuck at %s); its pod is deleted', spec.job_id, time.time() - progress_since, progress_mark)
             raise WorkerStalled('Cloud worker stopped making progress')
         if current['state'] != last_stage:
