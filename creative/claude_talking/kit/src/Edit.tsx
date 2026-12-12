@@ -1,5 +1,5 @@
 import React from 'react';
-import {AbsoluteFill, OffthreadVideo, Sequence, staticFile, useCurrentFrame, continueRender, delayRender} from 'remotion';
+import {AbsoluteFill, Img, OffthreadVideo, Sequence, staticFile, useCurrentFrame, continueRender, delayRender, interpolate, spring} from 'remotion';
 import data from './data.json';
 import {coralText, FA, H, INK, MONEY, NASKH, SERIF, SPLIT, W, prog, useSp, useT} from './ui';
 import {OVERLAYS, GP} from './overlays';
@@ -25,6 +25,8 @@ const faceX = (t: number) => {
 	const b = Math.min(face.length - 1, a + 1);
 	return face[a] + (face[b] - face[a]) * (i - a);
 };
+type Brand = {name: string; title: string; logo: string; dark: boolean; at: number};
+const BRAND = ((data as unknown as {brand?: Brand}).brand ?? null) as Brand | null;
 const beatAt = (t: number) => beats.find((b) => t >= b.start && t < b.end) ?? beats[beats.length - 1];
 
 /* -------- speaker video -------- */
@@ -162,6 +164,74 @@ const Captions: React.FC = () => {
 	);
 };
 
+/* -------- the person's name and logo -------- */
+// Bottom of the frame (under the captions, over the speaker): the logo centred, the name pill under it. After the last word the logo rises from that very
+// spot to the centre, grows, gets a drawn ring and a glow, and the name settles under it.
+const LOGO_S = 84;
+const LOGO_Y = 1735;
+const NAME_Y = 1838;
+const nameStyle = (size: number, light: boolean, weight = 800): React.CSSProperties => ({fontFamily: `${FA}, Vazirmatn`, fontWeight: weight, fontSize: size,
+	color: light ? INK : '#fff', whiteSpace: 'nowrap', lineHeight: 1.15});
+
+const BrandBar: React.FC = () => {
+	const t = useCurrentFrame() / FPS;
+	if (!BRAND || !(BRAND.name || BRAND.title)) return null;
+	if (BRAND.logo && t >= BRAND.at) return null;
+	const inn = prog(t, 0.6, 0.6);
+	const light = BRAND.dark;              // a dark logo sits on a light strip
+	return (
+		<div style={{position: 'absolute', left: 0, width: W, top: (BRAND.logo ? NAME_Y : LOGO_Y + 40), transform: `translateY(${-50 + (1 - inn) * 60}%)`, opacity: inn, display: 'flex', justifyContent: 'center'}}>
+			<div style={{display: 'flex', alignItems: 'baseline', gap: 14, direction: 'rtl', padding: '10px 30px', borderRadius: 999,
+				background: light ? 'rgba(255,255,255,0.9)' : 'rgba(14,14,16,0.55)', boxShadow: '0 10px 30px rgba(0,0,0,0.25)',
+				border: light ? '1px solid rgba(0,0,0,0.06)' : '1px solid rgba(255,255,255,0.14)'}}>
+				{BRAND.name ? <div style={nameStyle(34, light)}>{BRAND.name}</div> : null}
+				{BRAND.name && BRAND.title ? <div style={{...nameStyle(22, light, 600), opacity: 0.55}}>|</div> : null}
+				{BRAND.title ? <div style={{...nameStyle(22, light, 600), opacity: 0.8}}>{BRAND.title}</div> : null}
+			</div>
+		</div>
+	);
+};
+
+const BrandLogo: React.FC = () => {
+	const t = useCurrentFrame() / FPS;
+	if (!BRAND || !BRAND.logo) return null;
+	const u = t - BRAND.at;                                   // seconds into the ending
+	const inn = prog(t, 0.6, 0.6);
+	const rise = u <= 0 ? 0 : spring({frame: Math.round(u * FPS), fps: FPS, config: {damping: 14, mass: 0.9, stiffness: 90}});
+	const size = interpolate(rise, [0, 1], [LOGO_S, 420]);
+	const cy = interpolate(rise, [0, 1], [LOGO_Y, 860]);
+	const ring = u <= 0 ? 0 : prog(u, 0.55, 0.9);
+	const glow = u <= 0 ? 0 : prog(u, 0.7, 0.8);
+	const nameIn = u <= 0 ? 0 : prog(u, 1.15, 0.6);
+	const bgIn = u <= 0 ? 0 : prog(u, 0, 0.35);
+	const light = BRAND.dark;
+	const R = 262;
+	const C = 2 * Math.PI * R;
+	const disc = u <= 0;                                       // in the strip: on a small disc so it reads on any picture
+	return (
+		<>
+			{u > 0 ? <AbsoluteFill style={{opacity: bgIn, background: light ? 'radial-gradient(ellipse at 50% 45%, #ffffff 0%, #ECE7DF 75%)' : 'radial-gradient(ellipse at 50% 45%, #232328 0%, #0a0a0b 75%)'}} /> : null}
+			{u > 0 ? <svg width={W} height={H} style={{position: 'absolute', left: 0, top: 0}}>
+				<circle cx={W / 2} cy={860} r={R} fill="none" stroke={light ? INK : '#fff'} strokeOpacity={0.85} strokeWidth={5} strokeLinecap="round"
+					strokeDasharray={C} strokeDashoffset={C * (1 - ring)} transform={`rotate(-90 ${W / 2} 860)`} />
+				<circle cx={W / 2} cy={860} r={R + 36} fill="none" stroke={light ? INK : '#fff'} strokeOpacity={0.18 * ring} strokeWidth={2} />
+			</svg> : null}
+			<div style={{position: 'absolute', left: W / 2 - size / 2, top: cy - size / 2, width: size, height: size, opacity: inn,
+				transform: `scale(${disc ? 0.6 + 0.4 * inn : 1}) rotate(${u > 0 ? (1 - rise) * -10 : 0}deg)`,
+				borderRadius: '50%', background: disc ? (light ? 'rgba(255,255,255,0.9)' : 'rgba(14,14,16,0.55)') : 'transparent',
+				boxShadow: disc ? '0 10px 30px rgba(0,0,0,0.25)' : undefined,
+				filter: glow > 0 ? `drop-shadow(0 0 ${30 * glow}px ${light ? 'rgba(0,0,0,0.25)' : 'rgba(255,255,255,0.5)'})` : undefined}}>
+				<Img src={staticFile(BRAND.logo)} style={{position: 'absolute', inset: disc ? '12%' : 0, width: disc ? '76%' : '100%', height: disc ? '76%' : '100%', objectFit: 'contain'}} />
+			</div>
+			{u > 0 && (BRAND.name || BRAND.title) ? <div style={{position: 'absolute', left: 0, width: W, top: 1210, display: 'flex', flexDirection: 'column', alignItems: 'center',
+				opacity: nameIn, transform: `translateY(${(1 - nameIn) * 30}px)`}}>
+				{BRAND.name ? <div style={nameStyle(66, light)}>{BRAND.name}</div> : null}
+				{BRAND.title ? <div style={{...nameStyle(32, light, 600), marginTop: 12, opacity: 0.75, direction: 'rtl'}}>{BRAND.title}</div> : null}
+			</div> : null}
+		</>
+	);
+};
+
 const AR = 'unicode-range:U+0600-06FF,U+0750-077F,U+200C-200E,U+FB50-FDFF,U+FE70-FEFF;';
 const LA = 'unicode-range:U+0000-00FF,U+2000-206F;';
 const face = (family: string, weight: number, file: string, extra = '') =>
@@ -203,6 +273,8 @@ export const Edit: React.FC = () => {
 				);
 			})}
 			<Captions />
+			<BrandBar />
+			<BrandLogo />
 		</AbsoluteFill>
 	);
 };

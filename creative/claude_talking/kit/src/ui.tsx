@@ -13,7 +13,7 @@ export const MONEY = '#3BE37A';
 export const GOLD = '#F5B83D';
 export const FA = 'Doran';            // the studio's Persian face (variable 100-900)
 export const NASKH = 'Doran';         // key words: the same face, heavier (the person wants Doran everywhere)
-export const SERIF = 'Playfair Display';
+export const SERIF = "'Playfair Display', 'Doran'";   // Latin face; Persian letters in it fall back to Doran (alone it drew them in the browser's default font)
 
 export const clamp = (x: number) => Math.max(0, Math.min(1, x));
 export const eo = Easing.bezier(0.16, 1, 0.3, 1);

@@ -1014,7 +1014,8 @@ def _run_claude_talking(job_dir: Path, video: Path, transcript: dict) -> None:
 
     out = _next_output(job_dir)
     result = claude_talking.make(video, transcript, job_dir / "talking_reel_work" / "claude", out, note=talk, progress=progress, cancelled=cancelled,
-                                 render_cloud=cloud_render, music=music, context=str(state.get("request") or ""))
+                                 render_cloud=cloud_render, music=music, context=str(state.get("request") or ""),
+                                 brand={"name": state.get("name") or "", "title": state.get("title") or "", "logo": custom_logo(job_dir)})
     state = load(job_dir)
     state.update(status="done", stage="", message="", progress=100, output=f"exports/{out.name}", duration=round(float(result["duration"]), 2),
                  shots=int(result["beats"]), engine="claude_talking")
@@ -1075,7 +1076,8 @@ def _run_premium(job_dir: Path, video: Path) -> None:
 
     out = _next_output(job_dir)
     result = claude_premium.make(video, transcript, job_dir / "talking_reel_work" / "premium", out, note=talk, progress=progress, cancelled=cancelled,
-                                 render_cloud=cloud_render, music=music, context=str(state.get("request") or ""))
+                                 render_cloud=cloud_render, music=music, context=str(state.get("request") or ""),
+                                 brand={"name": state.get("name") or "", "title": state.get("title") or "", "logo": custom_logo(job_dir)})
     state = load(job_dir)
     state.update(status="done", stage="", message="", progress=100, output=f"exports/{out.name}", duration=round(float(result["duration"]), 2),
                  shots=int(result["beats"]), engine="claude_premium")
