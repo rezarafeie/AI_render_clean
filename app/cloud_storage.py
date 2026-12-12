@@ -37,6 +37,8 @@ FILE_FIELDS = ("id,name,mimeType,size,modifiedTime,md5Checksum,version,thumbnail
                "videoMediaMetadata(durationMillis,width,height)")
 TRANSFER_QUEUE = "transfer"      # its own worker: an hour-long download must not block renders and chats
 SEGMENT = 16 * 1024**2
+IMPORT_MAX = {**MAX_BYTES, "video": 10 * 1024**3}   # a Drive import may be as large as a direct upload (a long class recording is several GB)
+DISK_RESERVE = 2 * 1024**3                          # never fill the disk: room is kept for the renders that follow
 CONNECTIONS = max(1, min(16, settings.CLOUD_DOWNLOAD_CONNECTIONS))
 ACTIVE = {"queued", "connecting", "fetching_metadata", "downloading", "validating"}
 FINAL = {"completed", "failed", "cancelled"}
@@ -262,8 +264,12 @@ async def begin_import(user: str, conversation_id: str, provider: str, file_id: 
     kind = kind_of(info["name"])
     if kind is None:
         raise CloudError("unsupported_file", "Only supported video, image and audio files can be imported.")
-    if info["size"] is not None and info["size"] > MAX_BYTES[kind]:
+    if info["size"] is not None and info["size"] > IMPORT_MAX[kind]:
         raise CloudError("file_too_large", f"This {kind} file is larger than the allowed size.", 413)
+    if info["size"]:
+        import shutil
+        if shutil.disk_usage(attachment_folder(user, conversation_id)).free < int(info["size"]) + DISK_RESERVE:
+            raise CloudError("no_space", "There is not enough free space on the server for this file right now.", 507)
     from app import studio_files
     try:
         await studio_files.ensure_room(user, info["size"] or 0)
@@ -342,12 +348,13 @@ async def _import(transfer_id: str, user: str, conversation_id: str) -> None:
         size = 0
         for attempt in range(6):            # a link can expire during a very long download: ask Composio for a new one and carry on
             downloaded = None
-            for tool_try in range(4):       # Composio keeps copying the file after our wait ends: the next ask usually finds it ready
+            asks = 4 + int(int(record.get("size") or 0) // (256 * 1024**2))   # a big file takes longer to copy: about one more ask (≈1 min) per 256 MB
+            for tool_try in range(min(asks, 40)):   # Composio keeps copying the file after our wait ends: the next ask usually finds it ready
                 try:
                     downloaded = await _call(user, record["provider"], "GOOGLEDRIVE_DOWNLOAD_FILE", {"fileId": record["file_id"]})
                     break
                 except CloudError as exc:
-                    if exc.code not in {"provider_unavailable", "rate_limited"} or tool_try == 3:
+                    if exc.code not in {"provider_unavailable", "rate_limited"} or tool_try == min(asks, 40) - 1:
                         raise
                     await asyncio.sleep(3)
             link = (downloaded.get("downloaded_file_content") or {}).get("s3url")
@@ -358,6 +365,12 @@ async def _import(transfer_id: str, user: str, conversation_id: str) -> None:
                 size = await asyncio.to_thread(_download, user, record, safe, temporary)
                 break
             except _LinkExpired:
+                continue
+            except CloudError as exc:
+                if exc.code != "network" or _cancelled(user, record):
+                    raise
+                record = await _aset(user, record, error=None)     # keep going: the finished ranges stay, a fresh link is asked for
+                await asyncio.sleep(min(30, 5 * (attempt + 1)))
                 continue
         else:
             raise CloudError("network", "The download link kept expiring.", 502)
@@ -396,7 +409,7 @@ def _download(user: str, record: dict, url: str, target: Path) -> int:
     One connection from this server to the storage host is slow; several in parallel add up. Falls back to a single
     stream when the host does not honour ranges.
     """
-    limit = MAX_BYTES[record["kind"]]
+    limit = IMPORT_MAX[record["kind"]]
     with httpx.Client(timeout=httpx.Timeout(30, read=60), follow_redirects=False,
                       limits=httpx.Limits(max_connections=CONNECTIONS, max_keepalive_connections=CONNECTIONS)) as client:
         probe = client.get(url, headers={"Range": "bytes=0-0"})
@@ -428,31 +441,29 @@ def _download(user: str, record: dict, url: str, target: Path) -> int:
 
         def fetch(segment):
             index, first, last = segment
-            for attempt in range(4):
+            position = first                      # a retry carries on from the last byte written, not from the range's start
+            for attempt in range(8):
                 if stop.is_set():
                     return
-                got = 0
                 try:
-                    with client.stream("GET", url, headers={"Range": f"bytes={first}-{last}"}) as response:
+                    with client.stream("GET", url, headers={"Range": f"bytes={position}-{last}"}) as response:
                         if response.status_code in (401, 403):
                             expired.set(); stop.set(); return
                         if response.status_code != 206:
                             raise httpx.TransportError(f"status {response.status_code}")
-                        position = first
                         for block in response.iter_bytes(1024 * 1024):
                             if stop.is_set():
                                 return
-                            os.pwrite(fd, block, position); position += len(block); got += len(block)
+                            os.pwrite(fd, block, position); position += len(block)
                             with lock: counted["bytes"] += len(block)
                     if position != last + 1:
                         raise httpx.TransportError("short range")
                     with lock: done.add(index)
                     return
                 except (httpx.TransportError, httpx.TimeoutException):
-                    with lock: counted["bytes"] -= got
-                    if attempt == 3:
+                    if attempt == 7:
                         raise
-                    time.sleep(2 ** attempt)
+                    time.sleep(min(20, 2 ** attempt))
 
         try:
             with ThreadPoolExecutor(max_workers=CONNECTIONS) as pool:
@@ -463,6 +474,7 @@ def _download(user: str, record: dict, url: str, target: Path) -> int:
                         error = future.exception()
                         if error:
                             stop.set()
+                            _set(user, record, bytes=counted["bytes"], done=sorted(done))     # the finished ranges survive into the next try
                             raise CloudError("network", "The connection was interrupted.", 502) from None
                     if _cancelled(user, record):
                         stop.set()
@@ -481,7 +493,7 @@ def _download(user: str, record: dict, url: str, target: Path) -> int:
 
 def _stream(user: str, record: dict, url: str, target: Path) -> int:
     """Stream to disk with bounded memory, a hard size limit, cancel checks and retry on network errors."""
-    limit = MAX_BYTES[record["kind"]]
+    limit = IMPORT_MAX[record["kind"]]
     last = time.monotonic(); started = last
     for attempt in range(3):
         offset = target.stat().st_size if target.exists() else 0
