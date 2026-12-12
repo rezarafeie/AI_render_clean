@@ -205,7 +205,9 @@ how many props there are and how long they stay are replaced by these:
 - A prop BUILDS: its first element (the title, icon or first line) is on screen from its first 0.3 s, then each further step lands on its word (hooks): a counter
   counting up, a tick per row, a bar filling, a stamp, a second chip, an arrow drawing. 2-4 hooked steps per prop.
 - The look stays premium glass, thin lines and typography in the film's palette (never the flat white cards of the pack style).
-- Every prop's zone is "lower" (the wide band under the captions, ~960x450): design for that box only."""
+- Every prop's zone is "lower" (the wide band under the captions, ~960x450): design for that box only.
+- When the speaker names a product, app, page, offer or action to take (download the app, follow the page, send a DM, book a session), a prop shows it BY ITS NAME
+  as spoken (the app's own name, not just «اپ»), large, with the action: the closing prop of the film is that call to action whenever the speaker makes one."""
 
 DENSE_PROPS = """
 THIS FILM IS «PREMIUM MOTION»: many props, each richer than usual: a glass panel that BUILDS step by step on the spoken words (2-4 hooked steps: rows that tick in,
@@ -215,7 +217,11 @@ substring / split('') of a string): reveal whole words, or wipe the whole line w
 READABLE ON A PHONE OVER ANY VIDEO (the last film failed here): the panel is nearly opaque, never see-through glass on the busy picture: a dark panel
 rgba(14,11,8,0.86) with CREAM text, or a light panel rgba(255,250,242,0.94) with dark text (#1E1610); the accent only for the key number or word.
 No backdropFilter / blur behind a panel (it is slow to render and the panel is opaque anyway). Text at least 46 px (a key number or word 90-150 px), weight 700+; the content fills at least 80% of the box's width and 60% of its height; no tiny labels,
-no 12-letter keyboards, no empty frames or bare axes: if a step has no content yet, it is not drawn yet. Nothing outside the box (it is clipped)."""
+no 12-letter keyboards, no empty frames or bare axes: if a step has no content yet, it is not drawn yet. Nothing outside the box (it is clipped).
+NOTHING INSIDE A GRAPHIC EVER OVERLAPS (the last film failed here): every element has its own place in a layout planned for the LAST step (rows in a column, or cards
+side by side), and earlier steps never move under later ones. No card sliding over another card, no two half-transparent cards crossing, no stamp, highlight or
+key word laid on top of a list row or a line of text: a key word gets its own row. If a step replaces an earlier one, the earlier one is fully gone before the next
+appears in that place. No rows of single letters, day initials, keyboard keys or glyphs: every element is a word or number that says something."""
 MAX_PROPS_DENSE = 34
 PROP_SECONDS = (1.4, 3.6)
 PROP_SECONDS_DENSE = (1.8, 4.8)
@@ -934,7 +940,9 @@ REVIEW = ("You check stills of a vertical (1080x1920) premium talking-head edit 
 
 REVIEW_DENSE = (" THIS FILM IS DENSE: report, for every prop still, ALSO these faults (they are objective here): text a viewer cannot read at a glance on a phone "
                 "(too small, thin, or low contrast against the video), a see-through panel whose text sinks into the picture, a panel that is mostly empty or shows "
-                "an empty frame, bare axes or placeholder boxes, a graphic touching or covering the caption plate. At most 8 problems.")
+                "an empty frame, bare axes or placeholder boxes, a graphic touching or covering the caption plate, two elements of ONE graphic overlapping or "
+                "covering each other (text on text, a card over a card, a word or stamp over a list row, half-transparent cards crossing), rows of single letters, "
+                "day initials or glyphs that say nothing. At most 8 problems.")
 
 
 def review(sheet: Path, items: list[tuple[str, Path]], dense: bool = False) -> dict:

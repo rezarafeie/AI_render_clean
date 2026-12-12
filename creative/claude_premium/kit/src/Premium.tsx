@@ -516,13 +516,13 @@ const BrandPill: React.FC = () => {
 	const light = BRAND.dark;                                          // a dark logo sits on a light pill
 	return (
 		<div style={{position: 'absolute', left: 0, width: W, top: PILL_Y, transform: `translateY(${-50 + (1 - inn) * 60}%)`, opacity: inn * out, display: 'flex', justifyContent: 'center'}}>
-			<div style={{display: 'flex', alignItems: 'center', gap: 16, direction: 'rtl', padding: BRAND.logo ? '8px 28px 8px 10px' : '10px 30px', borderRadius: 999,
+			<div style={{display: 'flex', alignItems: 'center', gap: 16, direction: 'rtl', padding: BRAND.logo ? '12px 36px 12px 14px' : '14px 40px', borderRadius: 999,
 				background: light ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)', backdropFilter: 'blur(14px)',
 				border: light ? '1px solid rgba(0,0,0,0.06)' : '1.5px solid rgba(255,255,255,0.22)', boxShadow: '0 12px 34px rgba(0,0,0,0.28)'}}>
-				{BRAND.name ? <div style={brandName(34, light)}>{BRAND.name}</div> : null}
-				{BRAND.name && BRAND.title ? <div style={{width: 2, height: 28, background: light ? 'rgba(0,0,0,0.2)' : P.rule}} /> : null}
-				{BRAND.title ? <div style={{...brandName(24, light, 600), opacity: 0.8}}>{BRAND.title}</div> : null}
-				{BRAND.logo ? <Img src={staticFile(BRAND.logo)} style={{width: 58, height: 58, objectFit: 'contain', borderRadius: '50%'}} /> : null}
+				{BRAND.name ? <div style={brandName(46, light)}>{BRAND.name}</div> : null}
+				{BRAND.name && BRAND.title ? <div style={{width: 2, height: 38, background: light ? 'rgba(0,0,0,0.2)' : P.rule}} /> : null}
+				{BRAND.title ? <div style={{...brandName(33, light, 600), opacity: 0.85}}>{BRAND.title}</div> : null}
+				{BRAND.logo ? <Img src={staticFile(BRAND.logo)} style={{width: 78, height: 78, objectFit: 'contain', borderRadius: '50%'}} /> : null}
 			</div>
 		</div>
 	);
