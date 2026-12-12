@@ -214,7 +214,7 @@ icon or first line) is visible from the graphic's first 0.3 s: never a bare pane
 substring / split('') of a string): reveal whole words, or wipe the whole line with clipPath.
 READABLE ON A PHONE OVER ANY VIDEO (the last film failed here): the panel is nearly opaque, never see-through glass on the busy picture: a dark panel
 rgba(14,11,8,0.86) with CREAM text, or a light panel rgba(255,250,242,0.94) with dark text (#1E1610); the accent only for the key number or word.
-Text at least 46 px (a key number or word 90-150 px), weight 700+; the content fills at least 80% of the box's width and 60% of its height; no tiny labels,
+No backdropFilter / blur behind a panel (it is slow to render and the panel is opaque anyway). Text at least 46 px (a key number or word 90-150 px), weight 700+; the content fills at least 80% of the box's width and 60% of its height; no tiny labels,
 no 12-letter keyboards, no empty frames or bare axes: if a step has no content yet, it is not drawn yet. Nothing outside the box (it is clipped)."""
 MAX_PROPS_DENSE = 34
 PROP_SECONDS = (1.4, 3.6)

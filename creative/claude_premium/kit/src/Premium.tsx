@@ -412,7 +412,7 @@ const CleanCaption: React.FC<{c: Cap}> = ({c}) => {
 	const backed = STYLE.dense === true;           // «پریمیوم موشن»: the caption sits on a dark glass plate, readable on any picture (a phone or a mount in front of the chest)
 	const words = (
 		<div style={{display: 'flex', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'baseline', gap: `0 ${Math.round(16 * k + 4)}px`, direction: 'rtl',
-			...(backed ? {maxWidth: W - 160, padding: '8px 30px 12px', borderRadius: 30, background: 'rgba(10,8,6,0.66)', backdropFilter: 'blur(12px)',
+			...(backed ? {maxWidth: W - 160, padding: '8px 30px 12px', borderRadius: 30, background: 'rgba(10,8,6,0.74)',
 				border: '1px solid rgba(255,255,255,0.10)', boxShadow: '0 10px 30px rgba(0,0,0,0.35)'} : {width: W - 180})}}>
 			{c.words.map((w, i) => {
 				const p = prog(t, w.s - 0.06, 0.3);
@@ -472,6 +472,8 @@ export const Premium: React.FC = () => {
 	const ev = evAmt(t, 0.25);
 	return (
 		<AbsoluteFill style={{background: '#000'}}>
+			{/* «پریمیوم موشن»: no backdrop blur anywhere (the panels are opaque; blurring the moving video behind them made every frame slow on the cloud's CPU) */}
+			{STYLE.dense === true ? <style>{'*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}'}</style> : null}
 			<Fonts />
 			<AbsoluteFill style={{transform: `scale(${1 + ev * 0.05})`, filter: ev > 0.02 ? `blur(${ev * 10}px) brightness(${1 + ev * 0.25})` : undefined}}>
 				<Cam />

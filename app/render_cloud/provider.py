@@ -162,7 +162,10 @@ def reconcile(provider: RunPod, ledger, *, startup_seconds=900, idle_seconds=420
         now = time.time()
         import json
         compute_finished = bool(json.loads(row['details']).get('compute_finished'))
-        stale = ((row['heartbeat'] is not None and now - row['heartbeat'] > idle_seconds)
+        # the last part of a render (stitching, encoding, uploading the video) reports no progress: from 90% on, a worker may stay silent
+        # longer before it counts as dead (a 71 s reel was killed at 95% after 7 silent minutes); the wall deadline still bounds it
+        quiet = idle_seconds * 3 if (row['progress'] or 0) >= 90 else idle_seconds
+        stale = ((row['heartbeat'] is not None and now - row['heartbeat'] > quiet)
                  or (row['create_attempted'] and row['heartbeat'] is None and now - row['updated'] > startup_seconds))
         if compute_finished:
             stale = False
