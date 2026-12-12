@@ -49,9 +49,10 @@ async def usage(user: str) -> int:
 
 
 def unlimited(user: str) -> bool:
-    """Administrators (AI_ADMIN_USER_IDS) have no storage quota."""
+    """Administrators (AI_ADMIN_USER_IDS) and the people listed in STUDIO_UNLIMITED_USER_IDS (comma-separated user ids) have no storage quota."""
     from app.config import settings
-    return str(user) in {x.strip() for x in str(settings.AI_ADMIN_USER_IDS or "").split(",") if x.strip()}
+    ids = f"{settings.AI_ADMIN_USER_IDS or ''},{os.environ.get('STUDIO_UNLIMITED_USER_IDS', '')}"
+    return str(user) in {x.strip() for x in ids.split(",") if x.strip()}
 
 
 async def ensure_room(user: str, size: int) -> None:
