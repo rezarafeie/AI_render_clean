@@ -1034,3 +1034,19 @@ a.pe-tool { text-decoration: none; }
 .dp-cta { width: 100%; justify-content: center; padding-block: 12px; background: #0d0d0d; color: #fff; display: flex; align-items: center; gap: 8px; }
 .dp-quick-link { justify-self: center; background: none; border: 0; padding: 4px; font: inherit; font-size: .8rem; color: var(--text-muted); text-decoration: underline; cursor: pointer; }
 .dp-quick-link:disabled { opacity: .5; cursor: default; }
+
+/* time and percent in the render card: the Persian face (dir="ltr" fell back to Inter, which has no Persian digits, so they drew in another font) */
+.rc-elapsed, .rc-percent { font-family: var(--font-fa); }
+/* every live frame, scrolling sideways; a click opens it large */
+.rc-frames { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scroll-snap-type: x proximity; padding-bottom: 4px; }
+.rc-frame-btn { flex: 0 0 64px; padding: 0; border: 0; background: none; cursor: zoom-in; scroll-snap-align: end; border-radius: 7px; }
+.rc-frame-btn:focus-visible { outline: 2px solid var(--accent, #4b7bec); outline-offset: 2px; }
+.rc-frames .rc-frame-btn img { display: block; width: 64px; max-width: none; flex: none; aspect-ratio: 9/16; object-fit: cover; border-radius: 7px;
+  background: var(--active, #222); border: 1px solid var(--border-subtle); }
+.rc-frame-view { position: relative; }
+.rc-frame-view figcaption { text-align: center; font-size: 13px; color: #fff; opacity: .85; padding-top: 8px; font-family: var(--font-fa); }
+.rc-frame-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border-radius: 50%; font-size: 26px; line-height: 1;
+  background: rgba(0,0,0,.55); color: #fff; }
+.rc-frame-nav[data-side="prev"] { left: -52px; }
+.rc-frame-nav[data-side="next"] { right: -52px; }
+@media (max-width: 700px) { .rc-frame-nav[data-side="prev"] { left: 6px; } .rc-frame-nav[data-side="next"] { right: 6px; } }

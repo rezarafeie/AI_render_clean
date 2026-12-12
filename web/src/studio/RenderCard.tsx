@@ -40,7 +40,7 @@ export function RenderCard({ project, sourceUrl, startedAt, compact, onOpenPrevi
   return <article className="render-card" data-phase={view.phase} data-compact={compact || undefined} aria-label={title}>
     <header className="rc-head">
       <h3>{title}</h3>
-      {view.phase === "done" ? <span className="badge" data-tone="success"><i/>Version {version}</span> : busy && elapsed >= 1000 ? <span className="rc-elapsed">{formatDuration(elapsed)}</span> : null}
+      {view.phase === "done" ? <span className="badge" data-tone="success"><i/>Version {version}</span> : busy && elapsed >= 1000 ? <span className="rc-elapsed">{formatDuration(elapsed, true)}</span> : null}
     </header>
 
     {compact && view.phase !== "failed" ? null : <div className="rc-frame">

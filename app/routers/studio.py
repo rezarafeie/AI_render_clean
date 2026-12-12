@@ -68,7 +68,11 @@ def _live_frames(ref: str | None) -> list[str]:
         if not folder or not folder.is_dir():
             return []
         names = [p.name for p in folder.iterdir() if _LIVE_FRAME.fullmatch(p.name)]
-        return sorted(names, key=lambda n: float(n[2:-4]))[:24]
+        names = sorted(names, key=lambda n: float(n[2:-4]))
+        if len(names) > 60:            # spread over the whole reel (the first 60 would hide its end), always keeping the newest
+            step = (len(names) - 1) / 59
+            names = [names[round(i * step)] for i in range(60)]
+        return names
     except Exception:
         return []
 
