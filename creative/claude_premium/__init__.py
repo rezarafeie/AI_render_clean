@@ -902,8 +902,10 @@ def _save_checkpoint(work: Path, fp: str, ck: dict, **parts) -> None:
 # ── 7. the whole film ────────────────────────────────────────────────────────
 
 def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, progress: Callable[[int, str], None], cancelled: Callable[[], bool],
-         render_cloud: Callable[[Path, Path], bool] | None = None, music: Callable[[str, float], Path | None] | None = None, context: str = "") -> dict:
-    """The premium edit into `out`. Raises on failure (the caller falls back to the previous talking engine)."""
+         render_cloud: Callable[[Path, Path], bool] | None = None, music: Callable[[str, float], Path | None] | None = None, context: str = "",
+         brand: dict | None = None) -> dict:
+    """The premium edit into `out`. Raises on failure (the caller falls back to the previous talking engine). `brand` (name / title / logo) is taken for the
+    same call as the talking engine's; the premium film keeps its own closing name card."""
     def check():
         if cancelled():
             raise Cancelled()
