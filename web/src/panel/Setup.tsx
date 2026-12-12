@@ -141,6 +141,7 @@ export function Setup({id, initial, capabilities, onStarted}: Props) {
           <option value="">پیشنهاد موتور پس از تحلیل</option>
           {capabilities.talking_styles.map(style => <option key={style.id} value={style.id}>{style.label}</option>)}
           <option value="premium">پریمیوم تمام‌قاب</option>
+          <option value="premium_motion">پریمیوم موشن</option>
         </select></label>}
         {data.engine === "clips" && <label>نسبت تصویر<select className="input" value={data.aspect || "source"} onChange={e => update({aspect: e.target.value as SetupData["aspect"]})}>
           <option value="source">همان منبع</option><option value="vertical">عمودی ۹:۱۶</option>

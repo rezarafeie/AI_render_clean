@@ -216,7 +216,7 @@ def _still(style: str, frames: list, face: tuple[float, float], title: str):
         canvas.paste(speaker, (40, CARD_Y), speaker)
         _text(ImageDraw.Draw(canvas), (W / 2, H - 230), "این ابزار همه‌چیز را", _font(heavy, 84), "#FFFFFF", stroke=5)
         return canvas
-    if style == "premium":
+    if style in ("premium", "premium_motion"):
         img = _grade(_cover(main, W, H, face, 1.0, 0.36), "warm").convert("RGBA")
         img.alpha_composite(_vignette(img.size, 0.55))
         d = ImageDraw.Draw(img)

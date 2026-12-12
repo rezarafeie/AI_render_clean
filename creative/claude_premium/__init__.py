@@ -194,21 +194,76 @@ Return strict JSON:
 Persian texts exact and short; English caps only for style "latin". No emoji. JSON RULES: valid JSON only, «» for quotes inside strings, no line breaks inside strings, no trailing commas."""
 
 
-def plan(words: list[dict], context: str = "") -> Plan:
+DENSE_PLAN = """
+
+THIS FILM IS «پریمیوم موشن» (PREMIUM MOTION): the premium full frame and glass look above, with the DENSITY and detail of the studio's pack-style edit. The rules above about
+how many props there are and how long they stay are replaced by these:
+- PROPS: about one every 4 s of the video (a 110 s video has 25-30), back to back: when one leaves the next arrives, alternating "lower" with a side margin so the
+  speaker is never bare for more than ~5 s (the first ~1.5 s, the hook, stays clean). Each stays 2.5-4.5 s ("to" = the last word it covers).
+- EVERY number, study, statistic, comparison, list, step, problem and solution the speaker gives gets its OWN prop, and a long point becomes several props that build
+  on each other (the study -> its groups -> the result), never one card held for ten seconds.
+- A prop BUILDS: its first element (the title, icon or first line) is on screen from its first 0.3 s, then each further step lands on its word (hooks): a counter
+  counting up, a tick per row, a bar filling, a stamp, a second chip, an arrow drawing. 2-4 hooked steps per prop.
+- The look stays premium glass, thin lines and typography in the film's palette (never the flat white cards of the pack style)."""
+
+DENSE_PROPS = """
+THIS FILM IS «PREMIUM MOTION»: many props, each richer than usual: a glass panel that BUILDS step by step on the spoken words (2-4 hooked steps: rows that tick in,
+a counter that counts up with Counter, a bar or thin chart growing, chips that pop in, a stamp or a check landing, an arrow drawing). The first element (title,
+icon or first line) is visible from the graphic's first 0.3 s: never a bare panel waiting for a word. Persian text is never revealed letter by letter (no .slice /
+substring / split('') of a string): reveal whole words, or wipe the whole line with clipPath."""
+MAX_PROPS_DENSE = 34
+PROP_SECONDS = (1.4, 3.6)
+PROP_SECONDS_DENSE = (1.8, 4.8)
+
+
+def prop_density(p: Plan, words: list[dict]) -> list[str]:
+    """A dense film that came back thin: too few props, or long stretches with none (the speaker bare)."""
+    if len(words) < 8:
+        return []
+    at = lambda i: float(words[min(i, len(words) - 1)]["start"])
+    total = at(len(words) - 1) - at(0) + 0.5
+    want = int(total // 4.8)
+    problems = []
+    if len(p.props) < want:
+        problems.append(f"only {len(p.props)} props for {total:.0f} s: give it at least {want} (about one per 4 s), one for every number, study, list, step, "
+                        "problem and solution, and several building props for a long point")
+    marks = sorted([at(pr.at) for pr in p.props] + [at(0) + 1.5, at(len(words) - 1)])
+    for a, b in zip(marks, marks[1:]):
+        if b - a > 8.0:
+            near = next((w for w in words if float(w["start"]) >= a + 1.0), words[-1])
+            problems.append(f"no prop for {b - a:.1f} s from word {near['i']} («{' '.join(w['t'] for w in words[near['i']:near['i'] + 5])}…»): add props there")
+    return problems[:8]
+
+
+def plan(words: list[dict], context: str = "", dense: bool = False) -> Plan:
     from creative import llm
     listing = "\n".join(f"{w['i']}: {w['t']}  ({w['start']:.2f})" for w in words)
     user = ("THE NUMBERED TRANSCRIPT (index: word (seconds in the raw video)):\n" + listing
             + (f"\n\nWHAT THE PERSON ASKED / KNOWS ABOUT THIS VIDEO:\n{context.strip()[:2000]}" if context.strip() else ""))
+    guide = PLAN_GUIDE + (DENSE_PLAN if dense else "")
     with cm._long_call(600, 12000):
-        result = cm._retrying(lambda: llm.ask(Plan, PLAN_GUIDE, user, route=cm.ROUTE, tokens=12000, attempts=2))
-    return sanitize(result, words)
+        result = cm._retrying(lambda: llm.ask(Plan, guide, user, route=cm.ROUTE, tokens=16000 if dense else 12000, attempts=2))
+    p = sanitize(result, words, dense=dense)
+    problems = prop_density(p, words) if dense else []
+    if problems:                                   # a thin dense plan goes back once with what is thin; the richer of the two is kept
+        log.info("premium motion plan too thin (%d): %s", len(problems), "; ".join(problems)[:600])
+        again = (user + "\n\nYOUR PREVIOUS PLAN:\n" + p.model_dump_json() + "\n\nTHIS PLAN IS TOO THIN FOR «پریمیوم موشن». FIX ALL OF THESE AND RETURN THE COMPLETE "
+                 "PLAN AGAIN (same JSON, every prop and moment):\n- " + "\n- ".join(problems))
+        try:
+            with cm._long_call(600, 16000):
+                second = sanitize(cm._retrying(lambda: llm.ask(Plan, guide, again, route=cm.ROUTE, tokens=16000, attempts=2)), words, dense=True)
+            if len(second.props) > len(p.props):
+                p = second
+        except Exception as exc:
+            log.warning("premium motion denser plan skipped: %s", str(exc)[:200])
+    return p
 
 
 def _text(value: object, limit: int) -> str:
     return ct._clean(str(value or "")).replace("\n", " ")[:limit] if str(value or "").strip() else ""
 
 
-def sanitize(p: Plan, words: list[dict]) -> Plan:
+def sanitize(p: Plan, words: list[dict], dense: bool = False) -> Plan:
     """Indices that exist, texts that fit, only known icons / palettes / sounds (the schedule then enforces breathing and budgets)."""
     n = len(words)
     valid = lambda i: isinstance(i, int) and 0 <= i < n
@@ -228,7 +283,7 @@ def sanitize(p: Plan, words: list[dict]) -> Plan:
         pr.what = str(pr.what or "")[:2500]
         pr.hooks = {str(k)[:24]: v for k, v in pr.hooks.items() if isinstance(v, int) and valid(v)}
         props.append(pr)
-    p.props = sorted(props, key=lambda x: x.at)[:10]
+    p.props = sorted(props, key=lambda x: x.at)[:MAX_PROPS_DENSE if dense else 10]
     p.look.captions = p.look.captions if p.look.captions in {"clean", "two-tier", "pill"} else "clean"
     moments: list[Moment] = []
     for m in p.moments:
@@ -345,7 +400,7 @@ def _clamp(x: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, x))
 
 
-def schedule(p: Plan, cut: dict, *, has_face: bool) -> dict:
+def schedule(p: Plan, cut: dict, *, has_face: bool, dense: bool = False) -> dict:
     """The moment map in OUTPUT seconds with the premium rules applied: breathing after a heavy moment, one element per zone, behind-text only on a few short
     windows (and only when a face is tracked), the climax on the peak. Returns {heavy, end, zooms, notes}."""
     kept = {w["i"]: w for w in cut["words"]}
@@ -408,8 +463,9 @@ def schedule(p: Plan, cut: dict, *, has_face: bool) -> dict:
     channels: dict[str, float] = {}
     for pr in sorted(p.props, key=lambda x: x.at):
         s = max(1.2, start(pr.at) - 0.08)
-        e = (finish(pr.to) + 0.3) if pr.to is not None else s + 2.4
-        e = s + _clamp(e - s, 1.4, 3.6)
+        lo, hi = PROP_SECONDS_DENSE if dense else PROP_SECONDS
+        e = (finish(pr.to) + 0.3) if pr.to is not None else s + (3.2 if dense else 2.4)
+        e = s + _clamp(e - s, lo, hi)
         zone = pr.zone
         if zone == "top" and any(h["kind"] == "behind" and h["s"] - 0.2 < e and s < h["e"] + 0.2 for h in placed):
             zone = "lower"                                              # a behind-text owns the space above the head
@@ -631,13 +687,13 @@ def _spoken(words: list[dict], pr: Prop) -> str:
 
 
 def write_props(p: Plan, words: list[dict], names: set[str] | None = None, *, feedback: dict[str, str] | None = None, previous: dict[str, str] | None = None,
-                note: Note | None = None) -> dict[str, str]:
+                note: Note | None = None, dense: bool = False) -> dict[str, str]:
     """{name: code of export const G_<name> (and its helpers)}: the film's graphics written together (one call, so they differ), or only `names` again with feedback."""
     feedback, previous = feedback or {}, dict(previous or {})
     todo = [g for g in p.props if (names is None or g.name in names)]
     if not todo:
         return previous
-    guide = PROPS_GUIDE.replace("@HEADER@", _props_header())
+    guide = PROPS_GUIDE.replace("@HEADER@", _props_header()) + (DENSE_PROPS if dense else "")
     kit = (KIT / "src" / "gfx.tsx").read_text(encoding="utf-8")
     example = (HERE / "examples" / "props.example.tsx").read_text(encoding="utf-8")
     boxes = {"lower": "960x~480", "left": "~300x560", "right": "~300x560", "top": "920x~160"}
@@ -903,7 +959,7 @@ def _save_checkpoint(work: Path, fp: str, ck: dict, **parts) -> None:
 
 def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, progress: Callable[[int, str], None], cancelled: Callable[[], bool],
          render_cloud: Callable[[Path, Path], bool] | None = None, music: Callable[[str, float], Path | None] | None = None, context: str = "",
-         brand: dict | None = None) -> dict:
+         brand: dict | None = None, dense: bool = False) -> dict:
     """The premium edit into `out`. Raises on failure (the caller falls back to the previous talking engine). `brand` (name / title / logo) is taken for the
     same call as the talking engine's; the premium film keeps its own closing name card."""
     def check():
@@ -914,8 +970,10 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     words = ct.indexed(transcript)
     if len(words) < 4:
         raise ValueError("the transcript has too few words")
-    note("engine", "موتور «تدوین پریمیوم تمام‌قاب»: دوربین مجازی، زیرنویس موشن دوطبقه، کارت‌های شیشه‌ای و نوشته‌های پشت سوژه روی یک کادر کامل", "done")
-    fp = _fingerprint(video, words, context)
+    note("engine", "موتور «پریمیوم موشن»: قالب پریمیوم تمام‌قاب (دوربین مجازی، رنگ سینمایی، زیرنویس موشن، نوشتهٔ پشت سوژه) با موشن‌گرافیک‌های پرجزئیات و پیاپی "
+                   "که روی هر عدد، مطالعه، فهرست و قدمِ حرف گوینده ساخته می‌شوند" if dense else
+         "موتور «تدوین پریمیوم تمام‌قاب»: دوربین مجازی، زیرنویس موشن دوطبقه، کارت‌های شیشه‌ای و نوشته‌های پشت سوژه روی یک کادر کامل", "done")
+    fp = _fingerprint(video, words, context + ("|dense" if dense else ""))
     ck = _load_checkpoint(work, fp)
     if ck.get("plan"):
         p = Plan.model_validate(ck["plan"])
@@ -923,7 +981,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     else:
         note("plan", f"تدوینگر (Opus) دارد متن {len(words)} کلمه‌ای را می‌خواند و نقشهٔ لحظه‌ها را می‌چیند: هوک، عنوان، فهرست، مفهوم کلیدی، اوج")
         progress(18, "دارم نقشهٔ لحظه‌ها را می‌چینم.")
-        p = ct._waiting(progress, 18, "دارم نقشهٔ لحظه‌ها را می‌چینم", lambda: plan(words, context))
+        p = ct._waiting(progress, 18, "دارم نقشهٔ لحظه‌ها را می‌چینم", lambda: plan(words, context, dense=dense))
         _save_checkpoint(work, fp, ck, plan=p.model_dump(), code={}, graded=None, segs={}, rendered=False)
     drops = set(p.drop) | ct.auto_drops(words)
     kinds = {k: sum(1 for m in p.moments if m.kind == k) for k in ("card", "behind", "list", "end")}
@@ -935,7 +993,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     pool = ThreadPoolExecutor(max_workers=1)
     saved_code = {k: v for k, v in (ck.get("code") or {}).items() if k in {g.name for g in p.props}}
     redo = {g.name for g in p.props} - set(saved_code)
-    drawing = pool.submit(write_props, p, words, redo, previous=saved_code, note=note) if redo else None      # the graphics are designed while the cut, the face and the cut-outs are made
+    drawing = pool.submit(write_props, p, words, redo, previous=saved_code, note=note, dense=dense) if redo else None      # the graphics are designed while the cut, the face and the cut-outs are made
 
     cut = ct.edl(words, drops)
     hdr = is_hdr(video)
@@ -965,7 +1023,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     note("face", "صورت گوینده ردیابی شد" if face else "صورتی پیدا نشد؛ کادر وسط تصویر می‌ماند و نوشته‌ی پشت سوژه استفاده نمی‌شود", "done")
     check()
 
-    sched = schedule(p, cut, has_face=bool(face))
+    sched = schedule(p, cut, has_face=bool(face), dense=dense)
     for line in sched["notes"]:
         note("plan", line, "done")
     light = wall_is_light(graded, cut["total"])
@@ -990,7 +1048,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     for attempt in range(4):
         missing = [n for n in names if n not in code]
         if missing and attempt < 3:
-            code = write_props(p, words, set(missing), previous=code, note=note)
+            code = write_props(p, words, set(missing), previous=code, note=note, dense=dense)
         names = [n for n in names if n in code]
         data["props"] = [g for g in data["props"] if g["name"] in names]
         source = props_file(p, code)
@@ -1009,7 +1067,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
             code = {n: c for n, c in code.items() if n not in wrong}
             names = [n for n in names if n in code]
             continue
-        code = write_props(p, words, set(wrong), feedback={n: detail for n in wrong}, previous=code, note=note)
+        code = write_props(p, words, set(wrong), feedback={n: detail for n in wrong}, previous=code, note=note, dense=dense)
     _save_checkpoint(work, fp, ck, code=code)
     check()
 
@@ -1032,7 +1090,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     if fixes:
         note("review", f"{len(fixes)} گرافیک ایراد عینی داشت ({', '.join(fixes)})؛ اصلاح می‌کنم", "active", json.dumps(verdict["problems"], ensure_ascii=False)[:1500])
         trial = work.parent / (work.name + "-trial")
-        revised = write_props(p, words, set(fixes), feedback=fixes, previous=code, note=note)
+        revised = write_props(p, words, set(fixes), feedback=fixes, previous=code, note=note, dense=dense)
         shutil.rmtree(trial, ignore_errors=True)
         shutil.copytree(work, trial, symlinks=True, ignore=shutil.ignore_patterns("stills", "out", "qa"))
         fixed_source = props_file(p, revised)

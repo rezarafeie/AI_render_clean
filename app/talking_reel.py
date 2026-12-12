@@ -413,8 +413,8 @@ def analyze(job_dir: Path, raw_video: Path, *, style: Optional[str] = None, requ
 
     ``concept`` is a concept the user picked from the plan: the director is skipped and only the
     style's own decision step runs with that concept as guidance."""
-    if style == PREMIUM:                                  # the premium style card (or a remembered preference): «صحبتی ۵» screen + premium renderer
-        style, variant = "talking_5", PREMIUM
+    if style in PREMIUM_VARIANTS:                         # the premium style cards (or a remembered preference): «صحبتی ۵» screen + premium renderer
+        style, variant = "talking_5", style
     key = str(job_dir)
     with _lock:
         if key in _running:
@@ -422,7 +422,7 @@ def analyze(job_dir: Path, raw_video: Path, *, style: Optional[str] = None, requ
         state = load(job_dir)
         state.update(status="running", stage="transcribing", message="", progress=5, analysis_ready=False)
         if wants_premium(request, variant):
-            state["variant"] = PREMIUM                      # sticks to the job: a re-render stays the premium edit
+            state["variant"] = premium_variant(request, variant)   # sticks to the job: a re-render stays the premium edit
         save(job_dir, state)
         _running.add(key)
         _cancel_events[key], _pause_events[key] = threading.Event(), threading.Event()
@@ -491,7 +491,7 @@ def _analyze(job_dir: Path, video: Path, *, style: Optional[str], request: str =
     picked = None
     if captions_only is None:                          # no understanding of the footage available: the words decide
         captions_only = wants_captions_only(request) or bool(load(job_dir).get("captions_only"))
-    if load(job_dir).get("variant") == PREMIUM and not captions_only:
+    if load(job_dir).get("variant") in PREMIUM_VARIANTS and not captions_only:
         style = "talking_5"                            # the premium edit is a «صحبتی ۵» variant (same editing screen, its own renderer)
     if captions_only:                                  # «فقط زیرنویس»: nothing to direct, nothing to cut
         style = "talking_1"
@@ -824,8 +824,8 @@ def _run(job_dir: Path, video: Path, *, regenerate: bool) -> None:
     video = _restore_video(job_dir, video)
     state = load(job_dir)
     style = state.get("style") or "talking_1"
-    if state.get("variant") == PREMIUM:
-        _run_premium(job_dir, video)
+    if state.get("variant") in PREMIUM_VARIANTS:
+        _run_premium(job_dir, video, dense=state.get("variant") == PREMIUM_MOTION)
     elif style == "talking_5":
         _run_style5(job_dir, video, regenerate=regenerate)
     elif style in SPLIT_STYLES:
@@ -1023,12 +1023,23 @@ def _run_claude_talking(job_dir: Path, video: Path, transcript: dict) -> None:
 
 
 PREMIUM = "premium"
+PREMIUM_MOTION = "premium_motion"                # «پریمیوم موشن»: the premium full frame with the pack style's dense, building motion graphics
+PREMIUM_VARIANTS = (PREMIUM, PREMIUM_MOTION)
 PREMIUM_WORDS = re.compile(r"تمام[\s\u200c]?قاب|پریمیوم|premium|full[\s-]?frame", re.I)
+MOTION_WORDS = re.compile(r"پریمیوم[\s\u200c]*موشن|premium[\s_-]*motion|پک[\s\u200c]*استایل.{0,40}(?:تمام[\s\u200c]?قاب|پریمیوم)|(?:تمام[\s\u200c]?قاب|پریمیوم).{0,40}پک[\s\u200c]*استایل", re.I)
 
 
 def wants_premium(request: str, variant: Optional[str] = None) -> bool:
-    """The premium full-frame talking edit: asked for by name (the tool's variant) or in the person's words («تمام‌قاب»، «پریمیوم»)."""
-    return str(variant or "").strip().lower() == PREMIUM or bool(PREMIUM_WORDS.search(request or ""))
+    """A premium full-frame talking edit: asked for by name (the tool's variant) or in the person's words («تمام‌قاب»، «پریمیوم»، «پریمیوم موشن»)."""
+    return str(variant or "").strip().lower() in PREMIUM_VARIANTS or bool(PREMIUM_WORDS.search(request or ""))
+
+
+def premium_variant(request: str, variant: Optional[str] = None) -> str:
+    """Which premium edit: «پریمیوم موشن» (named, or premium + pack style in the person's words) or the plain premium full frame."""
+    named = str(variant or "").strip().lower()
+    if named in PREMIUM_VARIANTS:
+        return named
+    return PREMIUM_MOTION if MOTION_WORDS.search(request or "") else PREMIUM
 
 
 SPLIT_WORDS = re.compile(r"دو\s*تکه|حالت\s+قبلی|موتور\s+قبلی|تاکینگ\s+کلاد|split", re.I)
@@ -1039,7 +1050,7 @@ def wants_split(request: str) -> bool:
     return bool(SPLIT_WORDS.search(request or ""))
 
 
-def _run_premium(job_dir: Path, video: Path) -> None:
+def _run_premium(job_dir: Path, video: Path, dense: bool = False) -> None:
     """The premium full-frame talking edit (creative/claude_premium): virtual camera, two-tier motion captions, glass cards, text behind the speaker, graded look."""
     from creative import claude_premium
     from app.render_cloud import hooks as cloud
@@ -1075,9 +1086,9 @@ def _run_premium(job_dir: Path, video: Path) -> None:
         return bool(cloud.claude_motion(work, out, timeout=5400))
 
     out = _next_output(job_dir)
-    result = claude_premium.make(video, transcript, job_dir / "talking_reel_work" / "premium", out, note=talk, progress=progress, cancelled=cancelled,
+    result = claude_premium.make(video, transcript, job_dir / "talking_reel_work" / ("premium_motion" if dense else "premium"), out, note=talk, progress=progress, cancelled=cancelled,
                                  render_cloud=cloud_render, music=music, context=str(state.get("request") or ""),
-                                 brand={"name": state.get("name") or "", "title": state.get("title") or "", "logo": custom_logo(job_dir)})
+                                 brand={"name": state.get("name") or "", "title": state.get("title") or "", "logo": custom_logo(job_dir)}, dense=dense)
     state = load(job_dir)
     state.update(status="done", stage="", message="", progress=100, output=f"exports/{out.name}", duration=round(float(result["duration"]), 2),
                  shots=int(result["beats"]), engine="claude_premium")

@@ -44,6 +44,7 @@ const TALKING_NOTE: Record<string, string> = {
   talking_3: "دوتکهٔ سینمایی: رنگ‌بندی فیلم، گرین، تیتر فصل‌ها",
   talking_5: "پنل گرافیکی بالا، کارت گوینده پایین، کلمه‌های ضربه‌ای",
   premium: "تمام‌قاب با زیرنویس کلمه‌به‌کلمه و موشن‌گرافیک",
+  premium_motion: "تمام‌قاب پریمیوم با موشن‌گرافیک‌های پرجزئیات و پیاپی",
 };
 
 /** A real clip from a finished film of this engine: the poster until it is chosen or hovered, then the muted loop. */
@@ -364,7 +365,7 @@ export function Wizard({ id, initial, capabilities, onStarted }: Props) {
         <div className="wz-grid wz-stills">
           <button type="button" className="wz-card" aria-pressed={!data.style} onClick={() => update({ style: "" })}>
             <span className="wz-card-art auto"><Icon name="spark" size={26}/></span><b>پیشنهاد موتور</b><small>بعد از تحلیل ویدیو بهترین سبک را خودش انتخاب می‌کند</small></button>
-          {[...capabilities.talking_styles, { id: "premium", label: "پریمیوم تمام‌قاب" }].map(s => { const real = talkingSample(s.id); return <button key={s.id} type="button" className="wz-card" aria-pressed={data.style === s.id} onClick={() => update({ style: s.id })}>
+          {[...capabilities.talking_styles, { id: "premium", label: "پریمیوم تمام‌قاب" }, { id: "premium_motion", label: "پریمیوم موشن" }].map(s => { const real = talkingSample(s.id); return <button key={s.id} type="button" className="wz-card" aria-pressed={data.style === s.id} onClick={() => update({ style: s.id })}>
             {real ? <SampleVideo sample={real} play={data.style === s.id}/> : <span className="wz-still wz-still-wait"><em>هنوز فیلم تمام‌شده‌ای با این سبک نیست</em></span>}
             <b>{s.label}</b>{TALKING_NOTE[s.id] ? <small>{TALKING_NOTE[s.id]}</small> : null}</button>; })}
         </div>
@@ -427,7 +428,7 @@ export function Wizard({ id, initial, capabilities, onStarted }: Props) {
             <Row label="گوینده" value={(catalog?.voices.find(v => v.id === data.narrator)?.name || "پیشنهاد استودیو") + (data.voice_style && data.voice_style !== "natural" ? ` · ${catalog?.voice_styles.find(s => s.id === data.voice_style)?.label}` : "")} onEdit={() => go("voice")}/>
             <Row label="موسیقی" value={data.music === "off" ? "بدون موسیقی" : data.music?.startsWith("library:") ? data.music.slice(8) : "خودکار"} onEdit={() => go("music")}/>
           </> : <Row label="فایل‌ها" value={`${data.attachment_ids.length} فایل`} onEdit={() => go("media")}/>}
-          {data.engine === "talking" ? <Row label="سبک تدوین" value={capabilities.talking_styles.find(s => s.id === data.style)?.label || (data.style === "premium" ? "پریمیوم" : "پیشنهاد موتور")} onEdit={() => go("edit")}/> : null}
+          {data.engine === "talking" ? <Row label="سبک تدوین" value={capabilities.talking_styles.find(s => s.id === data.style)?.label || (data.style === "premium_motion" ? "پریمیوم موشن" : data.style === "premium" ? "پریمیوم" : "پیشنهاد موتور")} onEdit={() => go("edit")}/> : null}
           <label className="wz-mode">نام پروژه (پیشنهاد خودکار — قابل تغییر)<input className="input" maxLength={100} value={data.title} onChange={e => update({ title: e.target.value })}/></label>
         </div>
         <aside className="wz-preview">{MOTION.includes(data.engine) && chosenSample ? <SampleVideo sample={chosenSample} play big/>

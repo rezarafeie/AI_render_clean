@@ -27,7 +27,7 @@ class URL(Args):
 
 class Talking(Asset):
     style: Literal["talking_1", "talking_2", "talking_3", "talking_5"] | None = None
-    variant: Literal["premium"] | None = Field(default=None, description="'premium' = the premium FULL-FRAME talking edit (one full screen, designed glass graphics beside the speaker, text passing behind him). "
+    variant: Literal["premium", "premium_motion"] | None = Field(default=None, description="'premium_motion' = «پریمیوم موشن» (the premium full frame with the pack style's dense motion graphics). 'premium' = the premium FULL-FRAME talking edit (one full screen, designed glass graphics beside the speaker, text passing behind him). "
                                                 "Use it when the person asks for the premium / full-frame engine; it is not a style.")
     request: str = Field(default="", max_length=2000)
     captions_only: bool | None = Field(default=None, description="True when the person wants ONLY captions on the footage (no cuts, zooms or graphics); None lets the studio decide from the words.")

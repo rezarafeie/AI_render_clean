@@ -269,7 +269,7 @@ async def wizard_autofill(request: Request, conversation: str, body: AutofillReq
         "narrator": [f"{v['id']} = {v['name']} — {v['note']}" for v in cat["voices"]],
         "voice_style": [v["id"] for v in cat["voice_styles"]],
         "music": [m["file"] for m in cat["music"]][:40],
-        "style": [s["id"] for s in cat["talking_styles"]] + ["premium"],
+        "style": [s["id"] for s in cat["talking_styles"]] + ["premium", "premium_motion"],
     }
     user_text = "OPTIONS:\n" + _json.dumps(options, ensure_ascii=False) + "\n\nWHAT THE PERSON WROTE:\n" + body.text.strip()
     try:
@@ -317,7 +317,7 @@ async def wizard_talking_stills(request: Request, conversation: str, body: Talki
     video = next((i for i in items if i["kind"] == "video"), None)
     if not video or not Path(video["path"]).is_file():
         raise HTTPException(422, "برای پیش‌نمایش، یک فایل ویدیو لازم است.")
-    styles = [s["id"] for s in style_list()] + ["premium"]
+    styles = [s["id"] for s in style_list()] + ["premium", "premium_motion"]
     try:
         token, files = await asyncio.to_thread(panel_previews.talking_stills, Path(video["path"]), styles, body.title.strip())
     except Exception as exc:
@@ -591,7 +591,7 @@ async def start(request: Request, conversation: str):
 
         from engine.talking_reel import style_list
         style = setup.style or None
-        if setup.engine == "talking" and style not in {None, "premium", *(item["id"] for item in style_list())}:
+        if setup.engine == "talking" and style not in {None, "premium", "premium_motion", *(item["id"] for item in style_list())}:
             raise HTTPException(422, "سبک انتخاب‌شده برای پروژهٔ جدید در دسترس نیست.")
 
         if setup.engine != "clips":
@@ -642,9 +642,9 @@ async def start(request: Request, conversation: str):
                 state = {"attachment_ids": ordered, "auto_render": False,
                          "last_observed": {}, "render_target": "server", "panel_created": True}
                 if setup.engine == "talking":
-                    payload.update(style=None if style == "premium" else style,
-                                   variant="premium" if style == "premium" else None)
-                    state.update(workflow="analyzing", selected_style=None if style == "premium" else style)
+                    premium = style in ("premium", "premium_motion")
+                    payload.update(style=None if premium else style, variant=style if premium else None)
+                    state.update(workflow="analyzing", selected_style=None if premium else style)
                 result = await asyncio.to_thread(execute, "analyze_talking_reel" if setup.engine == "talking" else "localize_video", payload)
                 project = await repo.create_project(conversation, user, setup.engine,
                     setup.title.strip() or source["filename"], state, result["external_ref"])
@@ -682,7 +682,7 @@ async def transcript(request: Request, project_id: str):
     starts = [word["start"] for word in words]
     return {
         "source_job": job.id, "version_id": (version or {}).get("id"),
-        "editable": engine.get("style") == "talking_1" and engine.get("variant") != "premium"
+        "editable": engine.get("style") == "talking_1" and engine.get("variant") not in ("premium", "premium_motion")
                     and not settings.get("captions_only") and bool(version)
                     and project["state"].get("workflow") not in {"analyzing", "production"},
         "sentences": [{"id": index, "start": row["start"], "end": row["end"], "text": row["text"],
@@ -713,7 +713,7 @@ async def cut_sentence(request: Request, project_id: str, edit: SentenceCut):
         if not version or version["id"] != edit.version_id:
             raise HTTPException(409, "برنامه تغییر کرده است. دوباره بارگذاری کنید.")
         if (project["state"].get("workflow") in {"analyzing", "production"}
-            or state.get("style") != "talking_1" or state.get("variant") == "premium"
+            or state.get("style") != "talking_1" or state.get("variant") in ("premium", "premium_motion")
             or (state.get("render_settings") or {}).get("captions_only")):
             raise HTTPException(409, "برش جمله در این سبک یا هنگام رندر در دسترس نیست.")
         raw = await asyncio.to_thread(talking_reel.transcript_for, job.dir, job.dir / "raw" / job.raw_name)

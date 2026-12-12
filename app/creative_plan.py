@@ -55,12 +55,18 @@ STYLES = {
         "captions": "کپشن موشن دوطبقه؛ کلمه‌های کلیدی بزرگ و گاهی پشت سر گوینده", "motion": "دوربین مجازی (زوم و حرکت نرم)، کارت‌های شیشه‌ای و گرافیک‌های موشن",
         "broll": "بدون تصویر مکمل؛ گرافیک و تایپوگرافی روی خود قاب", "sfx": "موسیقی و افکت‌های صوتی زیر صدا با داکینگ", "complexity": "پیشرفته", "pictures": False,
     },
+    # «پریمیوم موشن»: the premium full frame (same renderer) with the pack style's dense motion graphics (talking_reel.PREMIUM_MOTION)
+    "premium_motion": {
+        "label": "پریمیوم موشن", "summary": "قالب پریمیوم تمام‌قاب (دوربین مجازی، رنگ سینمایی، متن پشت گوینده) با موشن‌گرافیک‌های پرجزئیات و پیاپی پک استایل به سبک شیشه‌ای پریمیوم.",
+        "captions": "کپشن موشن تمیز؛ کلمه‌های کلیدی بزرگ و رنگی", "motion": "هر ۴ ثانیه یک گرافیک شیشه‌ای که روی کلمه‌ها ساخته می‌شود: شمارنده، نمودار، فهرست، مقایسه",
+        "broll": "بدون تصویر مکمل؛ گرافیک و تایپوگرافی روی خود قاب", "sfx": "موسیقی و افکت‌های صوتی زیر صدا با داکینگ", "complexity": "پیشرفته", "pictures": False,
+    },
 }
 
 
 def style_of(status: dict) -> str:
     """The style card a Talking job shows: the premium variant is its own card even though it runs on the «صحبتی ۵» screen."""
-    return "premium" if status.get("variant") == "premium" else str(status.get("style") or "talking_1")
+    return status["variant"] if status.get("variant") in ("premium", "premium_motion") else str(status.get("style") or "talking_1")
 
 LOOKS = {
     # The Talking engine's own default grade (app/talking_reel.DEFAULTS); each style adds its own treatment.
@@ -158,7 +164,7 @@ def build_talking(status: dict, *, sentences: list[dict], video_seconds: float, 
                  "moments": [{"sentence": m["sentence"], "title": m["title"]} for m in status.get("timeline") or []][:40]},
         "captions": info["captions"], "motion": info["motion"], "broll": info["broll"], "pictures": pictures,
         "audio": {"music": "" if settings.get("captions_only") else (status.get("music") or "").rsplit("/", 1)[-1], "music_path": "" if settings.get("captions_only") else status.get("music") or "",
-                  "mix": _music_mix("talking_5" if style == "premium" else style, settings), "voice": "صدای اصلی گوینده (بدون نریشن جدید)",
+                  "mix": _music_mix("talking_5" if style in ("premium", "premium_motion") else style, settings), "voice": "صدای اصلی گوینده (بدون نریشن جدید)",
                   "sfx": info["sfx"]},
         "brand": {"name": status.get("name", ""), "tagline": status.get("title", ""), "cta": status.get("cta", ""),
                   "logo": {"enabled": bool(logo.get("enabled", True)), "motion": logo.get("motion", "pop"),

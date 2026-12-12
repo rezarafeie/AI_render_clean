@@ -70,7 +70,7 @@ class TalkingInput(ToolInput):
     request: str = Field("", max_length=2000)
     transcript: dict | None = None    # a transcript prepared by long-video discovery: the clip is not transcribed again
     captions_only: bool | None = None  # understood from the request and the footage: subtitles and nothing else (None: decide from the words)
-    variant: str | None = Field(None, description="'premium' = the premium FULL-FRAME talking edit (one full screen, not split in two: virtual camera, two-tier motion captions, glass cards, "
+    variant: str | None = Field(None, description="'premium_motion' = «پریمیوم موشن»: the premium full frame with the pack style's dense, detailed motion graphics (a building glass graphic about every 4 s); use it when the person asks for it by name or for the pack style's graphics on the premium full frame. 'premium' = the premium FULL-FRAME talking edit (one full screen, not split in two: virtual camera, two-tier motion captions, glass cards, "
                                 "text passing behind the speaker, graded look). Use it when the person asks for a premium / full-screen / typography-behind-the-speaker edit; otherwise None.")
 
 

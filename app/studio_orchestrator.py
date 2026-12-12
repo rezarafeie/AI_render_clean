@@ -1838,23 +1838,26 @@ def _revise_talking(conversation_id: str, user_key: str, project: dict, job, tex
     if render and (_tr.wants_premium(text) or _tr.wants_split(text)):
         # «با موتور پریمیوم تدوینش کن» / «برگرد به دو تکه»: the engine is a property of the job, not a style: the approved plan is kept and the film is rendered again with the other engine as a new version.
         state0 = _tr.load(job.dir)
-        premium_now = state0.get("variant") == _tr.PREMIUM
-        want_premium = _tr.wants_premium(text) and not _tr.wants_split(text)
-        if want_premium != premium_now:
-            if want_premium:
-                state0["variant"] = _tr.PREMIUM
+        before = state0.get("variant")
+        now = before if before in _tr.PREMIUM_VARIANTS else None
+        want = _tr.premium_variant(text) if (_tr.wants_premium(text) and not _tr.wants_split(text)) else None
+        if want != now:
+            if want:
+                state0["variant"] = want
             else:
                 state0.pop("variant", None)
             _tr.save(job.dir, state0)
             result = resume_project(project['id'], user_key, retry_confirmed=False)
             if result.get('status') != 'running':
-                state0["variant"] = _tr.PREMIUM if premium_now else None
-                if not premium_now:
+                state0["variant"] = before
+                if not before:
                     state0.pop("variant", None)
                 _tr.save(job.dir, state0)
                 raise ValueError('موتور، شروع تدوین دوباره را تأیید نکرد.')
-            _assistant(conversation_id, user_key, ("با موتور پریمیوم تمام‌قاب دوباره تدوین می‌کنم: یک کادر کامل، گرافیک‌های شیشه‌ای طراحی‌شده برای همین ویدیو کنار گوینده و دوربین مجازی. "
-                                                   if want_premium else "با موتور قبلی (دوتکه) دوباره تدوین می‌کنم. ")
+            _assistant(conversation_id, user_key, ("با موتور «پریمیوم موشن» دوباره تدوین می‌کنم: قالب پریمیوم تمام‌قاب با موشن‌گرافیک‌های پرجزئیات و پیاپی روی هر عدد، مطالعه و قدمِ حرف‌ها. "
+                                                   if want == _tr.PREMIUM_MOTION else
+                                                   "با موتور پریمیوم تمام‌قاب دوباره تدوین می‌کنم: یک کادر کامل، گرافیک‌های شیشه‌ای طراحی‌شده برای همین ویدیو کنار گوینده و دوربین مجازی. "
+                                                   if want else "با موتور قبلی (دوتکه) دوباره تدوین می‌کنم. ")
                        + "نسخهٔ فعلی دست‌نخورده می‌ماند و نسخهٔ جدید جداگانه به همین گفتگو اضافه می‌شود.")
             return True
     if render and is_plain_rerender(text):
@@ -2271,10 +2274,10 @@ def _reanalyze_talking(conversation_id: str, user_key: str, project: dict, job, 
     stale = {key: {} for key in ("timeline_edits", "broll_edits") if talking_reel.load(job.dir).get(key)}
     if stale:
         talking_reel.update(job.dir, stale)
-    if style == "premium":                              # the premium card: «صحبتی ۵» screen, premium full-frame renderer
-        talking_reel.analyze(job.dir, job.dir / "raw" / job.raw_name, style="talking_5", request=project["state"].get("request", ""), concept=concept, variant="premium")
+    if style in talking_reel.PREMIUM_VARIANTS:          # the premium cards: «صحبتی ۵» screen, premium full-frame renderer (plain or «پریمیوم موشن»)
+        talking_reel.analyze(job.dir, job.dir / "raw" / job.raw_name, style="talking_5", request=project["state"].get("request", ""), concept=concept, variant=style)
     else:
-        if talking_reel.load(job.dir).get("variant") == talking_reel.PREMIUM:
+        if talking_reel.load(job.dir).get("variant") in talking_reel.PREMIUM_VARIANTS:
             talking_reel.update(job.dir, {"variant": None})  # another card chosen after the premium one: back to that style's own renderer
         talking_reel.analyze(job.dir, job.dir / "raw" / job.raw_name, style=style,
                              request=project["state"].get("request", ""), concept=concept)
