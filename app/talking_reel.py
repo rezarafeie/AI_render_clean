@@ -461,6 +461,7 @@ def analyze(job_dir: Path, raw_video: Path, *, style: Optional[str] = None, requ
         save(job_dir, state)
         _running.add(key)
         _cancel_events[key], _pause_events[key] = threading.Event(), threading.Event()
+        (Path(key) / CANCEL_FILE).unlink(missing_ok=True)          # a stop asked for an earlier run is not this run's
 
     def run() -> None:
         try:
@@ -659,6 +660,7 @@ def start(job_dir: Path, raw_video: Path, *, regenerate: bool = False, cached_on
         save(job_dir, state)
         _running.add(key)
         _cancel_events[key], _pause_events[key] = threading.Event(), threading.Event()
+        (Path(key) / CANCEL_FILE).unlink(missing_ok=True)          # a stop asked for an earlier run is not this run's
 
     def run() -> None:
         from app.render_cloud.hooks import identity, enabled as cloud_enabled
@@ -669,7 +671,7 @@ def start(job_dir: Path, raw_video: Path, *, regenerate: bool = False, cached_on
         owner_id = getattr(owned_job, 'user_id', None)
         def cloud_cancelled():
             event = _cancel_events.get(key)
-            return bool(event and event.is_set())
+            return bool(event and event.is_set()) or cancel_requested(Path(key))
         def cloud_stage(stage):
             _stage(job_dir, 'cloud ' + stage)
         def cloud_detail(text):
@@ -803,13 +805,28 @@ def resume(job_dir: Path) -> dict:
         event.clear()
     state = load(job_dir); state.update(status="running", message=""); return save(job_dir, state)
 
+CANCEL_FILE = "cancel.request"
+
+
+def cancel_requested(job_dir: Path) -> bool:
+    """A stop asked from another process (the chat's tools run in the worker, the reel's thread in the API): the engine checks this file too."""
+    return (job_dir / CANCEL_FILE).exists()
+
+
 def cancel(job_dir: Path) -> dict:
     key = str(job_dir)
     with _lock:
         event, pause_event = _cancel_events.get(key), _pause_events.get(key)
-        if event is None: raise ValueError("talking reel is not running")
-        event.set()
-        if pause_event: pause_event.clear()
+        if event is not None:
+            event.set()
+            if pause_event: pause_event.clear()
+    if event is None:
+        # the reel's thread lives in another process: a reel that is really running (its state saved in the last 15 minutes) is stopped
+        # through the request file; one that is not running is an error, as before
+        current = load(job_dir)
+        if current.get("status") not in ("running", "analyzing") or time.time() - float(current.get("updated_at") or 0) > 900:
+            raise ValueError("talking reel is not running")
+        (job_dir / CANCEL_FILE).write_text(str(time.time()))
     state = load(job_dir); state.update(status="canceled", message="Canceling…"); return save(job_dir, state)
 
 
@@ -1026,7 +1043,7 @@ def _run_claude_talking(job_dir: Path, video: Path, transcript: dict) -> None:
     def cancelled() -> bool:
         with _lock:
             event = _cancel_events.get(key)
-        return bool(event and event.is_set())
+        return bool(event and event.is_set()) or cancel_requested(Path(key))
 
     def talk(step: str, text: str, state_: str = "active", detail: str | None = None) -> None:
         note(job_dir, text, stage=step, done=state_ == "done", detail=detail or "")
@@ -1099,7 +1116,7 @@ def _run_premium(job_dir: Path, video: Path, dense: bool = False) -> None:
     def cancelled() -> bool:
         with _lock:
             event = _cancel_events.get(key)
-        return bool(event and event.is_set())
+        return bool(event and event.is_set()) or cancel_requested(Path(key))
 
     def talk(step: str, text: str, state_: str = "active", detail: Optional[str] = None) -> None:
         note(job_dir, text, stage=step, done=state_ == "done", detail=detail or "")
@@ -1206,7 +1223,7 @@ def _apply_effects(job_dir: Path, output: Path, settings: dict) -> None:
     def cancelled() -> bool:
         with _lock:
             event = _cancel_events.get(key)
-        return bool(event and event.is_set())
+        return bool(event and event.is_set()) or cancel_requested(Path(key))
 
     def progress(value: float, stage: str) -> None:
         try: _stage(job_dir, "rendering effects", progress=90 + int(value * 8), message="در حال افزودن افکت‌ها روی ویدیو")
