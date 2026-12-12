@@ -74,7 +74,8 @@ async def _delivery_lock(db, key):
                 await lease
 
 
-async def send_output(db, token, chat: str | int, conversation: str, owner: str, path: Path, title: str = "", *, link_only: bool = False) -> bool:
+async def send_output(db, token, chat: str | int, conversation: str, owner: str, path: Path, title: str = "", *, link_only: bool = False,
+                      caption: str | None = None, publish: str = "") -> bool:
     """Return True for an acknowledged or previously delivered output."""
     from app import media_archive
     from app.routers import telegram_studio as tg
@@ -89,7 +90,8 @@ async def send_output(db, token, chat: str | int, conversation: str, owner: str,
                 return True
             if await db.get(tg.PREFIX + f"tg:{chat}") != owner or await db.get(tg.PREFIX + f"user:{owner}") != str(chat):
                 return False
-            await tg._send_output_file(db, token, int(chat), conversation, owner, path, size, title, identity, link_only=link_only)
+            await tg._send_output_file(db, token, int(chat), conversation, owner, path, size, title, identity, link_only=link_only,
+                                       caption=caption, publish=publish)
             await db.set(key, "1", ex=HISTORY_SECONDS * 4)
             return True
     except LockError:
@@ -185,10 +187,19 @@ async def _send_pending(db, tg, token, identifier):
                     from app import media_archive
                     size, modified = media_archive.media_size_time(path, owner)
                     uploading[:] = [prefix + f"multipart:{chat}:{conversation}:" + hashlib.sha256(f"{path.resolve()}:{size}:{modified}".encode()).hexdigest()]
-                    if not await send_output(db, token, chat, conversation, owner, path, title, link_only=attempts >= 3):
+                    caption = await db.get(item + ":ucaption")
+                    if not caption:
+                        try:
+                            caption = await _user_caption(db, prefix, conversation, owner, kind, data, title, path)
+                            await db.set(item + ":ucaption", caption, ex=HISTORY_SECONDS)
+                        except Exception:
+                            log.warning("Telegram output caption unavailable", exc_info=True)
+                            caption = None
+                    if not await send_output(db, token, chat, conversation, owner, path, title, link_only=attempts >= 3,
+                                             caption=caption, publish=_publish_token(kind, data)):
                         return
             await db.zrem(queue, identifier)
-            await db.delete(item, item + ":failures", item + ":offset")
+            await db.delete(item, item + ":failures", item + ":offset", item + ":ucaption")
     except LockError:
         pass
     except Exception as error:
@@ -291,6 +302,47 @@ async def _engine_line(owner: str, kind: str, data: dict, path: Path | None) -> 
         except Exception:
             pass
     return engine, " · ".join(details)
+
+
+def _publish_token(kind: str, data: dict) -> str:
+    """The output in the form the Studio's ?publish= opens (the same rule as the panel's publishToken)."""
+    if kind == "render.completed" and data.get("project_id"):
+        return f"p:{data['project_id']}"
+    if kind == "motion.completed" and data.get("motion_id"):
+        return f"m:{data['motion_id']}:{data.get('version') or ''}"
+    if kind == "pro.output" and data.get("attachment_id"):
+        return f"a:{data['attachment_id']}"
+    return ""
+
+
+async def _user_caption(db, prefix: str, conversation: str, owner: str, kind: str, data: dict, title: str, path: Path | None) -> str:
+    """The person's own card under their finished video: which chat, the engine and style, what it is (version, length, size), the credits
+    this output used (since the chat's previous output) and the balance left."""
+    from sqlalchemy import func, select
+    from app.models import CreditLedger, StudioConversation
+    from app.studio_store import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as session:
+        chat = await session.get(StudioConversation, conversation)
+        since = int(await db.get(prefix + f"userfeed:ledger:{conversation}") or 0)
+        base = select(func.coalesce(-func.sum(CreditLedger.amount), 0), func.coalesce(func.max(CreditLedger.id), 0)) \
+            .where(CreditLedger.conversation_id == conversation, CreditLedger.kind == "usage")
+        used, last = (await session.execute(base.where(CreditLedger.id > since))).one()
+        balance = await session.scalar(select(CreditLedger.balance_after).where(CreditLedger.user_id == str(owner))
+                                       .order_by(CreditLedger.id.desc()).limit(1))
+    if last:
+        await db.set(prefix + f"userfeed:ledger:{conversation}", int(last), ex=90 * 86400)
+    engine, details = await _engine_line(owner, kind, data, path)
+    lines = ["✅ ویدیوی شما آماده است", "━━━━━━━━━━━━", f"💬 {(chat.title if chat else '') or 'پروژهٔ شما'}"[:120], f"⚙️ موتور: {engine}"]
+    if details:
+        lines.append(f"🎬 {details}")
+    lines.append("━━━━━━━━━━━━")
+    if used:
+        lines.append(f"💳 اعتبار مصرف‌شده برای این خروجی: {_number(used)}")
+    if balance is not None and balance >= 0:
+        lines.append(f"💰 اعتبار باقی‌ماندهٔ شما: {_number(balance)}")
+    lines.append("📲 برای انتشار در اینستاگرام دکمهٔ زیر را بزنید؛ برای تغییر، در Studio بنویسید.")
+    return "\n".join(lines)[:1000]
 
 
 async def _admin_caption(db, prefix: str, conversation: str, owner: str, kind: str, data: dict, title: str, path: Path | None = None) -> str:

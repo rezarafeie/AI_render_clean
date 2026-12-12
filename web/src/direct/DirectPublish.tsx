@@ -93,12 +93,30 @@ const GOALS: { id: Goal; text: string }[] = [
   { id: "api", text: "ثبت در سیستم (API)" }, { id: "agent", text: "دستیار هوشمند" },
 ];
 
+/** The address form of an output (the Telegram «publish» button): p:<project>, m:<motion>:<version>, a:<attachment>. Same rule as the server's. */
+export function publishToken(source: DirectSource): string {
+  if (source.project_id) return `p:${source.project_id}`;
+  if (source.motion_id) return `m:${source.motion_id}:${source.version ?? ""}`;
+  if (source.attachment_id) return `a:${source.attachment_id}`;
+  return "";
+}
+
 /** «انتشار در اینستاگرام» on a finished video: hand it to DirectGPT's publish page, or publish it from here in one go. */
 export function PublishToInstagram({ source, className = "btn btn-sm" }: { source: DirectSource; className?: string }) {
   const [open, setOpen] = React.useState(false);
   const key = JSON.stringify(source);
   React.useEffect(() => {          // came back from connecting for this very video: reopen the sheet
     try { if (sessionStorage.getItem(RETURN_KEY) === key) { sessionStorage.removeItem(RETURN_KEY); setOpen(true); } } catch { /* optional */ }
+    // the «انتشار در اینستاگرام» button under a finished output in Telegram opens the chat with ?publish=<this output>: the first matching
+    // button opens its sheet once and clears the address, so another copy of the same output does not open a second sheet
+    try {
+      const address = new URL(window.location.href);
+      if (address.searchParams.get("publish") === publishToken(source)) {
+        address.searchParams.delete("publish");
+        window.history.replaceState(window.history.state, "", address.pathname + address.search + address.hash);
+        setOpen(true);
+      }
+    } catch { /* optional */ }
   }, [key]);
   return <>
     <button type="button" className={className} onClick={() => setOpen(true)}><Icon name="instagram" size={15}/>انتشار در اینستاگرام</button>

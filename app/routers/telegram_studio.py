@@ -401,7 +401,7 @@ async def _send_file(token, chat, path, kind):
     raise HTTPException(502, "ارسال فایل به تلگرام انجام نشد.")
 
 
-async def _send_output_file(db, token, chat, conversation, owner, path, size, title, identity, *, link_only=False, caption=None, guard=None):
+async def _send_output_file(db, token, chat, conversation, owner, path, size, title, identity, *, link_only=False, caption=None, guard=None, publish=""):
     """Use a file message when possible and a scoped download when Telegram cannot accept it. `caption` replaces the default text; `guard` is
     the account the chat must still be linked to (the owner by default; the administrator for the admin output feed)."""
     base = _config()[2]
@@ -410,6 +410,11 @@ async def _send_output_file(db, token, chat, conversation, owner, path, size, ti
     kind = "video" if path.suffix.lower() == ".mp4" else "document"
     ticket = await _media_url(db, path, kind, owner=owner, ttl=24 * 3600)
     studio_button = [{"text": "باز کردن در Studio", "web_app": {"url": base + "/studio/" + conversation}}]
+    # the owner's own copy: publish it to Instagram (DirectGPT) from right under the video; the chat opens with that output's publish sheet
+    from urllib.parse import quote
+    publish_row = [{"text": "📲 انتشار در اینستاگرام (دایرکت‌جی‌پی‌تی)", "web_app": {"url": base + "/studio/" + conversation + "?publish=" + quote(publish, safe="")}}] \
+        if publish and guard == owner else None
+    keyboard = ([publish_row] if publish_row else []) + [studio_button]
     relay = os.environ.get("EDITOR_TELEGRAM_DOWNLOAD_RELAY_URL")
     if not link_only and relay and 18_000_000 < size <= 1_950_000_000:
         endpoint = urlsplit(relay)
@@ -433,6 +438,13 @@ async def _send_output_file(db, token, chat, conversation, owner, path, size, ti
                 result = response.json()
                 if result.get("sent") is True:
                     await db.delete(key)
+                    if publish_row:                 # the relay adds only its own Studio button: put the publish button under the video too
+                        message_id = result.get("messageId") or result.get("message_id")
+                        async with httpx.AsyncClient(timeout=30) as client:
+                            edited = await _bot_call(client, token, "editMessageReplyMarkup", {"chat_id": chat, "message_id": int(message_id),
+                                                                                               "reply_markup": {"inline_keyboard": keyboard}}) if message_id else None
+                        if not (edited is not None and edited.is_success and edited.json().get("ok")):
+                            await _send(token, chat, "انتشار همین ویدیو در اینستاگرام با دایرکت‌جی‌پی‌تی:", buttons=[publish_row])
                     return
                 offset = result.get("offset")
                 if type(offset) is not int or not state["offset"] < offset <= size:
@@ -443,13 +455,13 @@ async def _send_output_file(db, token, chat, conversation, owner, path, size, ti
         method = "sendVideo" if kind == "video" else "sendDocument"
         async with httpx.AsyncClient(timeout=30) as client:
             result = await _bot_call(client, token, method, {"chat_id": chat, kind: ticket, "caption": caption,
-                                                             "reply_markup": {"inline_keyboard": [studio_button]}})
+                                                             "reply_markup": {"inline_keyboard": keyboard}})
         if result.is_success and result.json().get("ok"):
             return
         if result.status_code == 429 or result.status_code >= 500:
             raise HTTPException(502, "Telegram upload will be retried")
     await _send(token, chat, caption + "\nفایل را با دکمهٔ دانلود بگیرید.", buttons=[
-        [{"text": "دانلود فایل", "url": ticket}], studio_button])
+        [{"text": "دانلود فایل", "url": ticket}]] + keyboard)
 
 
 async def _ingest(request, conversation, file, download):
