@@ -38,7 +38,11 @@ function networkMiddleware(server: any, preview = false) {
   });
 }
 
+// ASSET_TAG renames every built file (default: unchanged). Used once when the CDN cached an error page under a chunk's name (ArvanCloud keeps /assets "immutable" for a year).
+const tag = process.env.ASSET_TAG ? `-${process.env.ASSET_TAG.replace(/[^a-z0-9]/gi, "")}` : "";
+
 export default defineConfig({
+  build: tag ? { rollupOptions: { output: { entryFileNames: `assets/[name]-[hash]${tag}.js`, chunkFileNames: `assets/[name]-[hash]${tag}.js`, assetFileNames: `assets/[name]-[hash]${tag}[extname]` } } } : {},
   resolve: { alias: { "@editor-reel": fileURLToPath(new URL("../remotion/src/video.jsx", import.meta.url)) }, dedupe: ["react", "react-dom", "remotion"] },
   plugins: [react(), pwaBuild(), { name: "editor-local-network", configureServer(server) { networkMiddleware(server); }, configurePreviewServer(server) { networkMiddleware(server,true); } }],
   server: {
