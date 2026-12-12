@@ -87,6 +87,11 @@ export function DirectCallback() {
 
 type Mode = "choose" | "quick";
 type Button = "none" | "link" | "flow";
+type Goal = "content" | "lead" | "api" | "consult" | "agent";
+const GOALS: { id: Goal; text: string }[] = [
+  { id: "content", text: "ارسال محتوا" }, { id: "lead", text: "جذب لید" }, { id: "consult", text: "مشاوره و فروش" },
+  { id: "api", text: "ثبت در سیستم (API)" }, { id: "agent", text: "دستیار هوشمند" },
+];
 
 /** «انتشار در اینستاگرام» on a finished video: hand it to DirectGPT's publish page, or publish it from here in one go. */
 export function PublishToInstagram({ source, className = "btn btn-sm" }: { source: DirectSource; className?: string }) {
@@ -135,10 +140,10 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
   const [handoffStep, setHandoffStep] = React.useState(0);       // 1 secure link, 2 sending, 3 opening the publish page
   const [now, setNow] = React.useState(Date.now());
   React.useEffect(() => {
-    if (suggestion && !busy) return;
+    if ((suggestion || mode !== "quick") && !busy) return;
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
-  }, [suggestion, busy]);
+  }, [suggestion, busy, mode]);
   const [writeError, setWriteError] = React.useState("");
   const write = React.useCallback(() => {
     setWriteError(""); setSuggestion(null); setSuggestStart(Date.now());
@@ -149,11 +154,14 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
       if (value.button?.url) { setButton("link"); setUrl(value.button.url); setLabel(value.button.label); }
     }).catch(e => setWriteError(clean(e)));          // never a fake empty suggestion: the handoff stays locked until a real caption exists
   }, [source]);
+  // the caption writer runs only for quick publish: a handoff sends the video's details and DirectGPT writes the post itself
   React.useEffect(() => {
-    if (!status?.connected || suggestionLoaded.current) return;
+    if (mode !== "quick" || !status?.connected || suggestionLoaded.current) return;
     suggestionLoaded.current = true;
     write();
-  }, [status, write]);
+  }, [mode, status, write]);
+  const [goal, setGoal] = React.useState<Goal | "">("");
+  const [goalLink, setGoalLink] = React.useState("");
 
   // follow a quick publish until it is published / scheduled / failed: every 3 s, then every 30 s after 15 minutes
   React.useEffect(() => {
@@ -180,10 +188,8 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     const tab = window.open("about:blank", "_blank");            // opened inside the click, so it is not blocked as a pop-up
     const sending = window.setTimeout(() => setHandoffStep(2), 900);
     try {
-      if (!suggestion?.caption?.trim()) throw new Error("کپشن هنوز آماده نیست.");
-      const value = await api.directHandoff({ source, suggestion_id: suggestion.suggestion_id || "", caption: suggestion.caption, title: suggestion.title || "", inbox_id: page || undefined,
-        suggestion: suggestion?.keyword ? { keyword: suggestion.keyword, message: suggestion.message, message2: suggestion.message2 || "", promise: suggestion.promise,
-          public_replies: suggestion.public_replies, follow_gate: !!suggestion.follow_gate, button: suggestion.button || undefined } : undefined });
+      if (goalLink.trim() && !/^https:\/\//.test(goalLink.trim())) throw new Error("لینک باید با https:// شروع شود.");
+      const value = await api.directHandoff({ source, inbox_id: page || undefined, goal: goal || undefined, link: goalLink.trim() });
       window.clearTimeout(sending); setHandoffStep(3);
       if (value.open_url) { if (tab) tab.location.href = value.open_url; else window.open(value.open_url, "_blank"); }
       else tab?.close();
@@ -254,39 +260,26 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
       <p>در فضای کاری «{status.workspace?.name}» هنوز پیج اینستاگرامی وصل نیست. اول در دایرکت جی‌پی‌تی پیج را وصل کنید.</p>
       <a className="btn btn-secondary" href="https://direct.rafiei.co/app" target="_blank" rel="noreferrer">رفتن به دایرکت جی‌پی‌تی</a></div>;
     if (mode === "choose") {
-      const elapsed = suggestStart ? (now - suggestStart) / 1000 : 0;
-      const writing = [
-        { at: 0, text: "خواندن درخواست و محتوای ویدیو" },
-        { at: 2.5, text: "نوشتن کپشن و هشتگ‌ها" },
-        { at: 7, text: "پیشنهاد کلمهٔ کلیدی و پیام دایرکت" },
-        { at: 11, text: "بررسی با چک‌لیست: کلمهٔ کلیدی، وعده، لحن و نیم‌فاصله" },
-        { at: 20, text: "اصلاح موارد ردشده و نوشتن دوباره" },
-      ];
-      const sendingSteps = ["آماده‌سازی لینک امن ویدیو", "فرستادن ویدیو و کپشن به دایرکت جی‌پی‌تی", "باز کردن صفحهٔ انتشار در تب جدید"];
-      const writePercent = suggestion ? 100 : Math.min(92, Math.round(92 * (1 - Math.exp(-elapsed / 12))));
-      const current = writing.filter(w => elapsed >= w.at).length - 1;
+      const sendingSteps = ["آماده‌سازی لینک امن ویدیو", "فرستادن ویدیو و متن آن به دایرکت جی‌پی‌تی", "باز کردن صفحهٔ انتشار در تب جدید"];
       const sendingNow = busy === "handoff";
       return <div className="dp-main">
-        {writeError && !sendingNow ? <div className="dp-progress" role="alert">
-          <b>نوشتن کپشن و پیشنهاد دایرکت انجام نشد</b><p className="dp-dm">{writeError}</p>
-          <button type="button" className="btn btn-secondary" onClick={write}>تلاش دوباره</button>
-        </div> : !suggestion || sendingNow ? <div className="dp-progress" role="status" aria-live="polite">
-          <div className="dp-progress-head"><b>{sendingNow ? "در حال فرستادن به دایرکت جی‌پی‌تی" : "دارم پست را برایت آماده می‌کنم"}</b>
-            <span dir="ltr">{fa(sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent)}٪</span></div>
-          <div className="meter" style={{ ["--value" as string]: `${sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent}%` }} role="progressbar"
-            aria-valuemin={0} aria-valuemax={100} aria-valuenow={sendingNow ? Math.round(handoffStep / 3 * 100) : writePercent} data-estimate=""><span/></div>
-          <ol className="dp-steps">{(sendingNow ? sendingSteps.map((text, n) => ({ text, state: n + 1 < handoffStep ? "done" : n + 1 === handoffStep ? "active" : "todo" }))
-            : writing.map((w, n) => ({ text: w.text, state: n < current ? "done" : n === current ? "active" : "todo" }))).map(step =>
+        {sendingNow ? <div className="dp-progress" role="status" aria-live="polite">
+          <div className="dp-progress-head"><b>در حال فرستادن به دایرکت جی‌پی‌تی</b><span dir="ltr">{fa(Math.round(handoffStep / 3 * 100))}٪</span></div>
+          <div className="meter" style={{ ["--value" as string]: `${Math.round(handoffStep / 3 * 100)}%` }} role="progressbar"
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(handoffStep / 3 * 100)} data-estimate=""><span/></div>
+          <ol className="dp-steps">{sendingSteps.map((text, n) => ({ text, state: n + 1 < handoffStep ? "done" : n + 1 === handoffStep ? "active" : "todo" })).map(step =>
             <li key={step.text} data-state={step.state}><span aria-hidden="true">{step.state === "done" ? "✓" : step.state === "active" ? <span className="spinner dp-spin"/> : "•"}</span>{step.text}</li>)}</ol>
-          {!sendingNow && elapsed > 40 ? <small className="set-hint">کمی بیشتر از معمول طول کشیده؛ هنوز در حال نوشتن است.</small> : null}
         </div> : <div className="dp-ready">
-          <div className="dp-ready-head"><b>پست آماده است</b><small>در دایرکت جی‌پی‌تی همه را می‌توانی ویرایش کنی.</small></div>
-          {suggestion.caption ? <p className="dp-caption bidi" dir="auto">{suggestion.caption}</p> : null}
-          {!suggestion.keyword ? <p className="dp-dm">برای این ویدیو چیز مشخصی برای فرستادن در دایرکت پیدا نشد، پس فقط کپشن آماده شد. در دایرکت جی‌پی‌تی می‌توانی دایرکت هوشمند هم بسازی.</p> : null}
-          {suggestion.keyword ? <p className="dp-dm">دایرکت هوشمند: هر کس <b>«{suggestion.keyword}»</b> کامنت کند{suggestion.promise ? <>، «{suggestion.promise}» را دایرکت می‌گیرد</> : <>، پیام را دایرکت می‌گیرد</>}.</p> : null}
+          <div className="dp-ready-head"><b>هدف این پست چیست؟</b><small>اختیاری. کپشن، کلمهٔ کلیدی، دایرکت و جواب کامنت‌ها را دایرکت جی‌پی‌تی از روی متن ویدیو می‌نویسد و آنجا قابل ویرایش است.</small></div>
+          <div className="dp-row" role="radiogroup" aria-label="هدف">
+            {GOALS.map(g => <label key={g.id} className="dp-chip"><input type="radio" name="dp-goal" checked={goal === g.id} onChange={() => setGoal(goal === g.id ? "" : g.id)}
+              onClick={() => { if (goal === g.id) setGoal(""); }}/>{g.text}</label>)}
+          </div>
+          {goal === "lead" || goal === "consult" || goal === "content" ? <label>لینک (اختیاری)<input className="input" dir="ltr" value={goalLink} onChange={e => setGoalLink(e.target.value)} placeholder="https://"/></label> : null}
+          {goal === "api" || goal === "agent" ? <small className="set-hint">{goal === "api" ? "آدرس API را در دایرکت جی‌پی‌تی وارد کن و «بنویس» را بزن." : "دستیار را در دایرکت جی‌پی‌تی انتخاب کن و «بنویس» را بزن."}</small> : null}
         </div>}
-        <button type="button" className="btn btn-primary dp-cta" disabled={!!busy || !suggestion?.caption?.trim()} onClick={() => void handoff()}>
-          <DirectLogo size={18}/>{sendingNow ? "در حال فرستادن…" : suggestion ? "باز کردن در دایرکت جی‌پی‌تی" : writeError ? "اول کپشن آماده شود" : "در حال آماده‌سازی…"}</button>
+        <button type="button" className="btn btn-primary dp-cta" disabled={!!busy} onClick={() => void handoff()}>
+          <DirectLogo size={18}/>{sendingNow ? "در حال فرستادن…" : "باز کردن در دایرکت جی‌پی‌تی"}</button>
         <button type="button" className="dp-quick-link" disabled={!!busy} onClick={() => setMode("quick")}>یا انتشار سریع از همین‌جا</button>
       </div>;
     }
@@ -297,6 +290,7 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
         {(["reel", "story"] as const).map(k => <label key={k} className="dp-chip"><input type="radio" name="dp-kind" checked={kind === k} onChange={() => setKind(k)}/>{k === "reel" ? "ریلز" : "استوری"}</label>)}
       </div>
       {kind === "reel" ? <label>کپشن<textarea className="input bidi" dir="auto" rows={5} maxLength={2200} value={caption} placeholder={suggestion ? "" : "در حال نوشتن کپشن پیشنهادی…"} onChange={e => setCaption(e.target.value)}/></label> : null}
+      {kind === "reel" && writeError ? <small className="set-hint" role="alert">کپشن پیشنهادی نوشته نشد ({writeError}). خودت بنویس یا <button type="button" className="dp-quick-link" onClick={write}>دوباره امتحان کن</button>.</small> : null}
       {kind === "reel" ? <label className="dp-switch"><input type="checkbox" checked={smart} onChange={e => setSmart(e.target.checked)}/>کامنت و دایرکت هوشمند</label> : null}
       {kind === "reel" && smart ? <fieldset className="dp-smart">
         <label>کلمهٔ کلیدی<input className="input" value={keyword} maxLength={40} onChange={e => setKeyword(e.target.value.replace(/[\s\u200c]/g, ""))} placeholder="مثلاً: تدوین"/></label>

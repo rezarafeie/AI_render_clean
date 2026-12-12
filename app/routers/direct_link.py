@@ -7,7 +7,7 @@ The account link is OAuth 2 authorization code (docs: DirectGPT «مستند ا�
     GET  /integrations/direct/status                             connected?, workspace, pages, flows (DirectGPT /link/v1/me)
     DELETE /integrations/direct/link                             unlink here and at DirectGPT
 Publishing (the video is one of the person's outputs: a project render, a motion film version, or a Pro attachment):
-    POST /integrations/direct/suggest    {source}               AI caption / keyword / DM / promise from what the chat made
+    POST /integrations/direct/suggest    {source}               AI caption / keyword / DM / promise (quick publish only; a handoff sends `video`)
     POST /integrations/direct/handoff    {source, ...}          DirectGPT opens its own publish page filled in (returns open_url)
     POST /integrations/direct/posts      {source, ...}          one-click publish (+ smart comment / DM) in the background
     GET  /integrations/direct/jobs/{kind}/{id}                  status of a handoff / post
@@ -570,11 +570,15 @@ class SmartDM(BaseModel):
 
 class Handoff(BaseModel):
     source: Source
-    suggestion_id: str = ""
     content_type: str = "reel"
     title: str = Field("", max_length=120)
-    caption: str = Field("", max_length=2200)
     inbox_id: str | None = None
+    goal: str | None = None                       # content | lead | api | consult | agent, only when the person chose one
+    link: str = Field("", max_length=1000)        # only a link the person gave
+    notes: str = Field("", max_length=1500)       # what the person wants, in their own words
+    # older clients still send these; DirectGPT writes the post itself from `video`, so they are not forwarded
+    suggestion_id: str = ""
+    caption: str = Field("", max_length=2200)
     suggestion: SmartDM | None = None
 
 
@@ -616,25 +620,92 @@ def _job_view(value: dict) -> dict:
     return {k: value.get(k) for k in keep if k in value}
 
 
+GOALS = ("content", "lead", "api", "consult", "agent")
+
+
+def _material(video: Path) -> dict:
+    """What the video is and says, from the files next to the output: the Claude motion film's direction (summary + narration lines) or the
+    talking reel's transcript. DirectGPT writes the caption, keyword, DM and replies from this, so the transcript is the most important part."""
+    for folder in list(video.parents)[:5]:
+        try:
+            film = folder / "claude_motion.json"
+            if film.is_file():
+                direction = json.loads(film.read_text(encoding="utf-8")).get("direction") or {}
+                lines = [str(b.get("line") or "").strip() for b in (direction.get("beats") or []) if isinstance(b, dict)]
+                lines = [l for l in lines if l]
+                summary = "\n".join(x for x in [str(direction.get("summary") or "").strip(), *lines] if x)
+                return {"kind": "motion", "title": str(direction.get("title") or "").strip("«» "), "summary": summary, "transcript": " ".join(lines)}
+            transcript = folder / "transcript.json"
+            if transcript.is_file():
+                value = json.loads(transcript.read_text(encoding="utf-8"))
+                text = " ".join(str(x.get("text") or "").strip() for x in (value.get("sentences") or value.get("segments") or []) if isinstance(x, dict)) \
+                    or str(value.get("text") or "")
+                if text.strip():
+                    return {"kind": "talking", "transcript": text.strip()}
+        except Exception:
+            continue
+    return {"kind": "other"}
+
+
+def _duration(video: Path) -> int | None:
+    import subprocess
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(video)],
+                             capture_output=True, text=True, timeout=20).stdout.strip()
+        return max(1, round(float(out)))
+    except Exception:
+        return None
+
+
+async def _video(user: str, cid: str, title: str, path: Path, body: Handoff) -> dict:
+    material = await asyncio.to_thread(_material, path)
+    asks: list[str] = []
+    chat_title = ""
+    if cid:
+        try:
+            from app.studio_store import repo
+            conversation = await repo.get_conversation(cid, user)
+            chat_title = str(conversation.get("title") or "").strip()
+            asks = [str(m["content"]).strip() for m in (conversation.get("messages") or []) if m.get("role") == "user" and m.get("content")][-4:]
+        except Exception:
+            pass
+    video: dict = {"title": (body.title or title or material.get("title") or chat_title)[:200],
+                   "summary": str(material.get("summary") or "")[:4000], "transcript": str(material.get("transcript") or "")[:20000],
+                   "kind": material["kind"], "language": "fa"}
+    if not (video["title"] or video["summary"] or video["transcript"]):
+        video["title"] = "ویدیوی ساخته‌شده با ادیتور جی‌پی‌تی"
+    duration = await asyncio.to_thread(_duration, path)
+    if duration: video["duration_s"] = duration
+    if body.goal in GOALS: video["goal"] = body.goal
+    link = body.link.strip()
+    if link.startswith("https://"): video["link"] = link
+    notes = body.notes.strip() or "\n".join(a[:600] for a in asks)
+    if notes: video["notes"] = notes[:1500]
+    return {k: v for k, v in video.items() if v not in ("", None)}
+
+
 @router.post("/handoff")
 async def handoff(request: Request, body: Handoff):
+    """Hand the video to DirectGPT with what it is about; DirectGPT writes the caption, keyword, DM, public replies, follow gate and flow itself
+    (one writer, one set of rules: its doc «تغییر مسئولیت»). The editor no longer sends a caption or a suggestion."""
     user = _user(request)
-    path, title, _ = await _resolve(user, body.source)
+    if body.goal and body.goal not in GOALS:
+        raise HTTPException(400, {"error": "invalid_goal", "message": "هدف انتخاب‌شده معتبر نیست."})
+    if body.link.strip() and not body.link.strip().startswith("https://"):
+        raise HTTPException(400, {"error": "invalid_link", "message": "لینک باید با https:// شروع شود."})
+    path, title, cid = await _resolve(user, body.source)
     story = body.content_type == "story"
-    if not story and not body.caption.strip():
-        # never hand DirectGPT an empty post: the caption writer must have finished first
-        raise HTTPException(400, {"error": "caption_required", "message": "کپشن هنوز آماده نیست؛ صبر کنید تا نوشته شود یا دوباره امتحان کنید."})
+    video = await _video(user, cid, title, path, body)
     payload: dict = {"video_url": await _signed_url(path, user), "content_type": "story" if story else "reel",
-                     "title": (body.title or title or _film_title(path) or "")[:120]}
-    if body.caption.strip(): payload["caption"] = body.caption.strip()[:2200]
+                     "title": video.get("title", "")[:120], "video": video}
     if body.inbox_id: payload["inbox_id"] = str(body.inbox_id)
-    suggestion = _dm(body.suggestion, full=True)
-    if suggestion and payload["content_type"] == "reel": payload["suggestion"] = suggestion
-    value = await _call(user, "POST", "/link/v1/handoffs", json_body=payload, headers={"Idempotency-Key": _key("handoff", path, body.caption, body.inbox_id or "")},
+    key = _key("handoff", path, "video-v1", body.inbox_id or "", body.goal or "", body.link.strip(), body.notes.strip(), payload["content_type"])
+    value = await _call(user, "POST", "/link/v1/handoffs", json_body=payload, headers={"Idempotency-Key": key},
                         fallback="فرستادن ویدیو به دایرکت جی‌پی‌تی انجام نشد.")
-    log.info("direct handoff: user %s -> %s (suggestion %s)", user, value.get("id"), body.suggestion_id or "-")
-    _trace({"kind": "handoff", "id": value.get("id"), "user": user, "suggestion_id": body.suggestion_id, "title": payload.get("title"),
-            "caption": payload.get("caption", ""), "suggestion": payload.get("suggestion")})
+    log.info("direct handoff: user %s -> %s (%s, transcript %d chars)", user, value.get("id"), video.get("kind"), len(video.get("transcript", "")))
+    _trace({"kind": "handoff", "id": value.get("id"), "user": user, "title": video.get("title"), "video_kind": video.get("kind"),
+            "goal": video.get("goal"), "duration_s": video.get("duration_s"), "summary": video.get("summary", "")[:400],
+            "transcript_chars": len(video.get("transcript", "")), "has_link": "link" in video})
     return _job_view(value)
 
 
