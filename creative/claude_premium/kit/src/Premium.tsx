@@ -1,5 +1,5 @@
 import React from 'react';
-import {AbsoluteFill, Easing, OffthreadVideo, Sequence, continueRender, delayRender, interpolate, spring, staticFile, useCurrentFrame} from 'remotion';
+import {AbsoluteFill, Easing, Img, OffthreadVideo, Sequence, continueRender, delayRender, interpolate, spring, staticFile, useCurrentFrame} from 'remotion';
 import data from './data.json';
 import {CAP_Y, CREAM, D, FACE_TARGET_Y, FPS, GOLD, H, P, SERIF, SRC_H, SRC_W, STYLE, W, BASE_Z, behindGlow, behindStyle, behindSub, clamp, eio, eo, fa, fit, goldText, prog} from './tokens';
 import {Glass, Icon} from './gfx';
@@ -25,6 +25,9 @@ const cuts = D_.cuts as number[];
 const events = (D_.events ?? []) as number[];
 const end = D_.end as {s: number; name: string; tag: string} | null;
 const TOTAL = D_.total as number;
+// the person's name (a glass pill at the bottom all along) and logo (in the pill, then the ending after the last word): absent when no brand was given
+const BRAND = (D_.brand ?? null) as {name: string; title: string; logo: string; dark: boolean; at: number} | null;
+const LOWER_END = BRAND && (BRAND.name || BRAND.title || BRAND.logo) ? 1772 : 1850;
 const props = (D_.props ?? []) as {s: number; e: number; name: string; zone: string}[];
 const GRAPHICS = WRITTEN as Record<string, React.FC<any>>;
 const KW = D_.kw as Record<string, number>;
@@ -105,7 +108,7 @@ const zoneRect = (zone: string, t: number): Rect => {
 		return {x, y: Math.max(70, h.cy - h.fh * 1.0), w: Math.max(0, W - 24 - x), h: 560};
 	}
 	const y = CAPY + 190;
-	return {x: 60, y, w: 960, h: Math.max(0, Math.min(500, 1850 - y))};   // lower: under the captions, over the lap
+	return {x: 60, y, w: 960, h: Math.max(0, Math.min(500, LOWER_END - y))};   // lower: under the captions, over the lap
 };
 const usable = (r: Rect) => r.w >= 200 && r.h >= 150;
 
@@ -483,6 +486,71 @@ export const Premium: React.FC = () => {
 				</Sequence>
 			))}
 			<Captions />
+			<BrandPill />
+			<BrandEnding />
 		</AbsoluteFill>
+	);
+};
+
+/* ========== the person's brand: a glass pill at the bottom, then the logo ending ========== */
+const PILL_Y = 1840;
+const brandName = (size: number, light: boolean, weight = 800): React.CSSProperties => ({fontFamily: D, fontWeight: weight, fontSize: size,
+	color: light ? '#17130F' : CREAM, whiteSpace: 'nowrap', lineHeight: 1.15, direction: 'rtl'});
+
+const BrandPill: React.FC = () => {
+	const t = useCurrentFrame() / FPS;
+	if (!BRAND || !(BRAND.name || BRAND.title || BRAND.logo)) return null;
+	if (BRAND.logo && t >= BRAND.at) return null;                      // the logo has left for the ending
+	const inn = prog(t, 0.6, 0.6);
+	const out = BRAND.logo ? 1 : 1 - prog(t, BRAND.at, 0.4);
+	const light = BRAND.dark;                                          // a dark logo sits on a light pill
+	return (
+		<div style={{position: 'absolute', left: 0, width: W, top: PILL_Y, transform: `translateY(${-50 + (1 - inn) * 60}%)`, opacity: inn * out, display: 'flex', justifyContent: 'center'}}>
+			<div style={{display: 'flex', alignItems: 'center', gap: 16, direction: 'rtl', padding: BRAND.logo ? '8px 28px 8px 10px' : '10px 30px', borderRadius: 999,
+				background: light ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.12)', backdropFilter: 'blur(14px)',
+				border: light ? '1px solid rgba(0,0,0,0.06)' : '1.5px solid rgba(255,255,255,0.22)', boxShadow: '0 12px 34px rgba(0,0,0,0.28)'}}>
+				{BRAND.name ? <div style={brandName(34, light)}>{BRAND.name}</div> : null}
+				{BRAND.name && BRAND.title ? <div style={{width: 2, height: 28, background: light ? 'rgba(0,0,0,0.2)' : P.rule}} /> : null}
+				{BRAND.title ? <div style={{...brandName(24, light, 600), opacity: 0.8}}>{BRAND.title}</div> : null}
+				{BRAND.logo ? <Img src={staticFile(BRAND.logo)} style={{width: 58, height: 58, objectFit: 'contain', borderRadius: '50%'}} /> : null}
+			</div>
+		</div>
+	);
+};
+
+const BrandEnding: React.FC = () => {
+	const t = useCurrentFrame() / FPS;
+	if (!BRAND || !BRAND.logo || t < BRAND.at) return null;
+	const u = t - BRAND.at;
+	const rise = spring({frame: Math.round(u * FPS), fps: FPS, config: {damping: 14, mass: 0.9, stiffness: 90}});
+	const size = interpolate(rise, [0, 1], [58, 400]);
+	const cy = interpolate(rise, [0, 1], [PILL_Y, 860]);
+	const cx = interpolate(rise, [0, 1], [W / 2 + 120, W / 2]);
+	const ring = prog(u, 0.55, 0.9);
+	const glow = prog(u, 0.7, 0.8);
+	const nameIn = prog(u, 1.15, 0.6);
+	const bgIn = prog(u, 0, 0.35);
+	const light = BRAND.dark;
+	const R = 252;
+	const C = 2 * Math.PI * R;
+	return (
+		<>
+			<AbsoluteFill style={{opacity: bgIn, background: light ? 'radial-gradient(ellipse at 50% 45%, #ffffff 0%, #EAE3D8 78%)' : 'radial-gradient(ellipse at 50% 45%, #26221d 0%, #0b0a09 78%)'}} />
+			<svg width={W} height={H} style={{position: 'absolute', left: 0, top: 0}}>
+				<defs><linearGradient id="brandRing" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor={GOLD} /><stop offset="100%" stopColor={light ? '#17130F' : CREAM} /></linearGradient></defs>
+				<circle cx={W / 2} cy={860} r={R} fill="none" stroke="url(#brandRing)" strokeWidth={5} strokeLinecap="round"
+					strokeDasharray={C} strokeDashoffset={C * (1 - ring)} transform={`rotate(-90 ${W / 2} 860)`} />
+				<circle cx={W / 2} cy={860} r={R + 36} fill="none" stroke={GOLD} strokeOpacity={0.22 * ring} strokeWidth={2} />
+			</svg>
+			<div style={{position: 'absolute', left: cx - size / 2, top: cy - size / 2, width: size, height: size, transform: `rotate(${(1 - rise) * -10}deg)`,
+				filter: glow > 0 ? `drop-shadow(0 0 ${30 * glow}px ${light ? 'rgba(0,0,0,0.22)' : 'rgba(255,220,160,0.45)'})` : undefined}}>
+				<Img src={staticFile(BRAND.logo)} style={{width: '100%', height: '100%', objectFit: 'contain'}} />
+			</div>
+			{BRAND.name || BRAND.title ? <div style={{position: 'absolute', left: 0, width: W, top: 1190, display: 'flex', flexDirection: 'column', alignItems: 'center',
+				opacity: nameIn, transform: `translateY(${(1 - nameIn) * 30}px)`}}>
+				{BRAND.name ? <div style={{...brandName(68, light), ...(light ? {} : goldText)}}>{BRAND.name}</div> : null}
+				{BRAND.title ? <div style={{...brandName(32, light, 600), marginTop: 12, opacity: 0.78}}>{BRAND.title}</div> : null}
+			</div> : null}
+		</>
 	);
 };

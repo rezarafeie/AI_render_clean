@@ -813,7 +813,22 @@ def cut_outs(work: Path, graded: Path, sched: dict, face: list[float], size: tup
 
 # ── 5. project, stills, review ───────────────────────────────────────────────
 
-def project(work: Path, data: dict, graphics_tsx: str = "") -> Path:
+def _trimmed_logo(src: Path, dest: Path) -> None:
+    """The logo without its empty transparent margin (a logo file is often a small mark in a big empty square: in the ending's ring it looked tiny)."""
+    try:
+        from PIL import Image
+        with Image.open(src) as image:
+            rgba = image.convert("RGBA")
+        box = rgba.getchannel("A").point(lambda a: 255 if a > 24 else 0).getbbox()
+        if box and (box[2] - box[0]) * (box[3] - box[1]) < 0.8 * rgba.width * rgba.height:
+            pad = int(max(box[2] - box[0], box[3] - box[1]) * 0.06)
+            rgba = rgba.crop((max(0, box[0] - pad), max(0, box[1] - pad), min(rgba.width, box[2] + pad), min(rgba.height, box[3] + pad)))
+        rgba.save(dest, "PNG")
+    except Exception:
+        shutil.copy2(src, dest)
+
+
+def project(work: Path, data: dict, graphics_tsx: str = "", logo: str = "") -> Path:
     src = work / "src"
     src.mkdir(parents=True, exist_ok=True)
     for name in ("Premium.tsx", "gfx.tsx", "tokens.tsx", "Root.tsx", "index.ts"):
@@ -829,6 +844,8 @@ def project(work: Path, data: dict, graphics_tsx: str = "") -> Path:
     if doran is None:
         raise RuntimeError("the Doran font file is missing from the font library")
     shutil.copy2(doran, fonts / "doran.ttf")
+    if logo and Path(logo).is_file():
+        _trimmed_logo(Path(logo), work / "public" / "logo.png")
     (src / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (src / "graphics.tsx").write_text(graphics_tsx or "export const GRAPHICS: Record<string, any> = {};\n", encoding="utf-8")
     (src / "Scenes.tsx").write_text("export {};\n", encoding="utf-8")        # the cloud worker's Claude-motion renderer insists the project has this file
@@ -853,6 +870,8 @@ def still_times(data: dict) -> list[tuple[str, float]]:
             marks.append(("list", tp["s"] + 0.7))
     if data.get("end"):
         marks.append(("end", min(data["total"] - 0.1, data["end"]["s"] + 0.6)))
+    if (data.get("brand") or {}).get("logo"):
+        marks.append(("brand", data["brand"]["at"] + 2.6))             # the logo ending, settled
     marks.sort(key=lambda x: x[1])
     out, seen = [], set()
     for label, t in marks:
@@ -861,7 +880,7 @@ def still_times(data: dict) -> list[tuple[str, float]]:
             continue
         seen.add(t)
         out.append((f"{len(out):02d} {label}", t))
-    return out[:18]
+    return out[:40]                                                    # «پریمیوم موشن» has up to 34 graphics: the sheet must reach the end
 
 
 def stills(work: Path, data: dict) -> tuple[bool, str, list[tuple[str, Path]]]:
@@ -923,7 +942,7 @@ def mix(voice: Path, music: Path | None, sfx: list[dict], total: float, out: Pat
     if labels:
         fc.append("".join(labels) + f"amix=inputs={len(labels)}:normalize=0:dropout_transition=0[sfx]")
         parts.append("[sfx]")
-    fc.append("".join(parts) + f"amix=inputs={len(parts)}:normalize=0:dropout_transition=0,atrim=0:{total:.3f},alimiter=limit=0.95,loudnorm=I=-14:TP=-1.2:LRA=9[out]")
+    fc.append("".join(parts) + f"amix=inputs={len(parts)}:normalize=0:dropout_transition=0,apad=whole_dur={total:.3f},atrim=0:{total:.3f},alimiter=limit=0.95,loudnorm=I=-14:TP=-1.2:LRA=9[out]")
     subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(fc), "-map", "[out]", "-ar", "48000", str(out)], check=True, timeout=900)
     return out
 
@@ -1044,6 +1063,12 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     check()
 
     data = build_data(p, cut, sched, face, face_y, size, ink, segs, face_h)
+    mark = ct.brand_data(brand)                                          # the person's name and logo: a pill at the bottom, then the logo ending (Talking 5's)
+    logo = mark.get("logo", "")
+    data = ct.with_brand(data, mark)
+    data["sfx"] = [{**c, "f": {"riser": "swell", "sparkle": "shimmer"}.get(c["f"], c["f"])} for c in data["sfx"]]
+    if mark:
+        note("plan", f"نام «{mark.get('name') or '—'}» پایین ویدیو در یک کپسول شیشه‌ای می‌نشیند" + ("، و بعد از آخرین کلمه لوگو به وسط می‌آید و با حلقهٔ طلایی و نام پایان می‌گیرد" if logo else ""), "done")
     built: list[tuple[str, Path]] = []
     for attempt in range(4):
         missing = [n for n in names if n not in code]
@@ -1052,7 +1077,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
         names = [n for n in names if n in code]
         data["props"] = [g for g in data["props"] if g["name"] in names]
         source = props_file(p, code)
-        project(work, data, source)
+        project(work, data, source, logo)
         note("build", "دارم پروژه را می‌سازم و از هر لحظه عکس می‌گیرم")
         progress(48 + attempt * 2, "دارم صحنه‌ها را می‌سازم و بررسی می‌کنم.")
         ok, detail, built = cm.patient_stills(lambda: stills(work, data), note)
@@ -1094,12 +1119,12 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
         shutil.rmtree(trial, ignore_errors=True)
         shutil.copytree(work, trial, symlinks=True, ignore=shutil.ignore_patterns("stills", "out", "qa"))
         fixed_source = props_file(p, revised)
-        project(trial, data, fixed_source)
+        project(trial, data, fixed_source, logo)
         ok, detail, trial_built = stills(trial, data)
         shutil.rmtree(trial, ignore_errors=True)
         if ok and trial_built:
             code = revised
-            project(work, data, fixed_source)
+            project(work, data, fixed_source, logo)
             _save_checkpoint(work, fp, ck, code=code)
         note("review", "اصلاح انجام شد" if ok and trial_built else "اصلاح ساخته نشد؛ همان نسخهٔ سالم قبلی می‌ماند", "done")
     elif verdict["problems"]:
