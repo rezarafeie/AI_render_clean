@@ -560,6 +560,52 @@ def _analyze(job_dir: Path, video: Path, *, style: Optional[str], request: str =
     save(job_dir, state)
 
 
+RESUME_ATTEMPTS = 3                                      # a failed reel continues from its checkpoint by itself, up to this many runs in all
+
+
+def adopt_unfinished(job_dir: Path, user_id) -> Optional[str]:
+    """A new talking job for a video this person already started: take over the newest unfinished job of the SAME file (same transcript file hash),
+    its transcript and its talking_reel_work (plan, written graphics, cut, cut-outs). The same request then continues from its checkpoint instead of
+    being transcribed, planned, written and paid for again. Returns the adopted job's id."""
+    try:
+        import shutil
+        from brain.transcribe import file_hash
+        from app import jobs
+        raws = sorted((job_dir / "raw").glob("*"))
+        if not raws:
+            return None
+        digest = file_hash(raws[0])
+        best = None
+        for transcript in job_dir.parent.glob("*/transcript.json"):
+            other = transcript.parent
+            if other == job_dir or not any(other.glob("talking_reel_work/*/checkpoint.json")):
+                continue
+            try:
+                if json.loads(transcript.read_text()).get("file_hash") != digest:
+                    continue
+                owner = getattr(jobs.get(other.name), "user_id", None)
+                state = load(other)
+            except Exception:
+                continue
+            if str(owner) != str(user_id) or state.get("status") in {"running", "paused", "done"} or str(other) in _running:
+                continue
+            stamp = transcript.parent.joinpath("talking_reel.json").stat().st_mtime if (other / "talking_reel.json").is_file() else 0
+            if best is None or stamp > best[0]:
+                best = (stamp, other)
+        if best is None:
+            return None
+        other = best[1]
+        shutil.copy2(other / "transcript.json", job_dir / "transcript.json")
+        target = job_dir / "talking_reel_work"
+        if not target.exists():
+            (other / "talking_reel_work").replace(target)      # moved, not copied: the data disk is nearly full, and the old job is finished with
+        log.warning("talking job %s continues the unfinished job %s of the same video", job_dir.name, other.name)
+        return other.name
+    except Exception:
+        log.warning("an unfinished talking job could not be adopted", exc_info=True)
+        return None
+
+
 def start(job_dir: Path, raw_video: Path, *, regenerate: bool = False, cached_only: bool = False) -> dict:
     key = str(job_dir)
     with _lock:
@@ -611,7 +657,22 @@ def start(job_dir: Path, raw_video: Path, *, regenerate: bool = False, cached_on
         usage_scope.__enter__()
         try:
             started = time.time()
-            _run(job_dir, raw_video, regenerate=regenerate)
+            for attempt in range(1, RESUME_ATTEMPTS + 1):
+                try:
+                    _run(job_dir, raw_video, regenerate=regenerate if attempt == 1 else False)
+                    break
+                except (TaskCanceled, InterruptedError):
+                    raise
+                except Exception as exc:
+                    if attempt >= RESUME_ATTEMPTS or not any(job_dir.glob("talking_reel_work/*/checkpoint.json")) or "credit" in str(exc).lower():
+                        raise
+                    # Whatever failed (a cloud render, a model call, the network), the saved progress (plan, written graphics, cut, cut-outs) stays in
+                    # talking_reel_work/*/checkpoint.json: the reel goes on from there by itself instead of failing and waiting for the person.
+                    log.warning("talking reel %s failed (attempt %d of %d); continuing from its checkpoint: %s", job_dir.name, attempt, RESUME_ATTEMPTS, str(exc)[:300])
+                    _stage(job_dir, "resuming", message=f"این مرحله کامل نشد؛ از همان جایی که ذخیره شده ادامه می‌دهم (تلاش {attempt + 1} از {RESUME_ATTEMPTS})")
+                    for _ in range(30):
+                        _checkpoint(job_dir)                 # a stop during the pause ends the run as stopped
+                        time.sleep(1)
             _record_render_time(job_dir, raw_video, time.time() - started)
         except (TaskCanceled, InterruptedError):
             current = load(job_dir); current.update(status="canceled", stage="", message="Canceled by user"); save(job_dir, current)

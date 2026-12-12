@@ -163,6 +163,8 @@ def _talking(args: TalkingInput) -> dict:
     job = jobs.create_job(user_id=args.user_key)
     with open(Path(args.source_path), "rb") as source:
         jobs.save_raw(job, args.filename, source, expected_size=Path(args.source_path).stat().st_size)
+    if not (args.transcript and args.transcript.get("words")):
+        talking_reel.adopt_unfinished(job.dir, args.user_key)    # the same video again after a failure: its transcript and saved work carry over
     if args.transcript and args.transcript.get("words"):
         from brain.transcribe import file_hash
         seeded = {**args.transcript, "file_hash": file_hash(job.dir / "raw" / job.raw_name), "requested_language": "fa", "engine": "whisper"}

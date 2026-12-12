@@ -49,6 +49,9 @@ def _safe(user_key: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", user_key)
 
 
+RESUME_ATTEMPTS = 3                                      # a failed run continues from its saved progress by itself, up to this many runs in all
+
+
 def folder(user_key: str, conversation_id: str, motion_id: str) -> Path:
     return ROOT / _safe(user_key) / conversation_id / "motion" / motion_id
 
@@ -180,6 +183,9 @@ def create(conversation_id: str, user_key: str, request: str, context: str = "",
     audio_plan, plan_notes = direction.plan(request, wanted)
     if music and music.get("mode") in {"library", "auto", "search", "generate"} and audio_plan.music_energy:
         music["energy"] = audio_plan.music_energy
+    resumed = _unfinished(user_key, conversation_id, request)
+    if resumed is not None:
+        return resumed                                   # the same request was sent again after a failure: go on from its saved progress, never from zero
     motion_id = uuid.uuid4().hex[:12]
     directory = folder(user_key, conversation_id, motion_id)
     directory.mkdir(parents=True, exist_ok=True)
@@ -218,6 +224,28 @@ def create(conversation_id: str, user_key: str, request: str, context: str = "",
     if shots and record["engine"] == "claude":
         record["photos"] = shots[:16]                # real pictures for the Claude engine (product photos from the linked page, the person's own pictures)
     return save(directory, record)
+
+
+def _unfinished(user_key: str, conversation_id: str, request: str) -> dict | None:
+    """The newest film of this chat with the SAME request that failed or stopped after saving progress (checkpoint.json or written scenes).
+    Sending the request again continues it; nothing it already made (plan, story, pictures, code, voice) is made or paid for twice."""
+    wanted = request.strip()[:4000]
+    best = None
+    for directory in folder(user_key, conversation_id, "x").parent.glob("*"):
+        try:
+            record = load(directory)
+        except (OSError, ValueError):
+            continue
+        if record.get("request") != wanted or record.get("status") != "failed" or record.get("versions"):
+            continue
+        if not ((directory / "checkpoint.json").is_file() or any(directory.glob("work*/src/*.tsx")) or any(directory.glob("scenes/*"))):
+            continue
+        if best is None or record.get("updated_at", 0) > best[1].get("updated_at", 0):
+            best = (directory, record)
+    if best is None:
+        return None
+    log.warning("motion %s: the same request came again; continuing its saved progress instead of starting over", best[1]["id"])
+    return best[1]
 
 
 def _version(record: dict, number: int | None = None) -> dict | None:
@@ -428,7 +456,24 @@ def _guard(directory: Path, change: str, run_id: int | None = None) -> None:
     beat = threading.Event()
     threading.Thread(target=_heartbeat, args=(directory, beat), daemon=True, name=f"motion-beat-{key}").start()
     try:
-        _run(directory, change)
+        for attempt in range(1, RESUME_ATTEMPTS + 1):
+            try:
+                _run(directory, change)
+                break
+            except _Cancelled:
+                raise
+            except Exception as exc:
+                if attempt >= RESUME_ATTEMPTS or not _is_current(key) or _cancelled(key) or isinstance(exc, (ValueError, PermissionError)) and "credit" in str(exc).lower():
+                    raise
+                # Whatever failed (a cloud render, a model call, the network), the saved progress (checkpoint.json: plan, story, pictures, code, voice) stays:
+                # the run goes on from there by itself instead of showing the person a failure and waiting for «retry».
+                log.warning("motion %s failed (attempt %d of %d); continuing from its saved progress: %s", key, attempt, RESUME_ATTEMPTS, str(exc)[:300])
+                _note(directory, "resume", f"این مرحله کامل نشد ({_public_error(exc)[:160]})؛ از همان جایی که ذخیره شده ادامه می‌دهم (تلاش {attempt + 1} از {RESUME_ATTEMPTS})", "done")
+                for _ in range(30):
+                    if _cancelled(key) or not _is_current(key):
+                        raise _Cancelled()
+                    time.sleep(1)
+                change = load(directory).get("running_change") or change
     except _Cancelled:
         # stop() already showed it. Only the CURRENT run may write: a superseded worker unwinding late must not mark the new run as stopped.
         if _is_current(key):
