@@ -239,11 +239,64 @@ async def _collect_admin(db, prefix: str) -> None:
 
 
 def _number(value: int) -> str:
-    return f"{int(value):,}"
+    """A Persian number with the Persian thousands separator: ۲۷۰٬۶۸۳."""
+    return f"{int(value):,}".translate(str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬"))
 
 
-async def _admin_caption(db, prefix: str, conversation: str, owner: str, kind: str, data: dict, title: str) -> str:
-    """Whose output it is, which chat, and what it cost: tokens and credits since this chat's previous output in the feed, and the chat's total."""
+async def _engine_line(owner: str, kind: str, data: dict, path: Path | None) -> tuple[str, str]:
+    """Which engine and style made the output, and its version / length / size, for the administrators' caption."""
+    if kind == "pro.output":
+        engine = "Pro (Claude)"
+    elif kind == "motion.completed":
+        engine = "موشن‌گرافیک"
+    else:
+        engine = {"talking": "صحبتی", "motion": "تدوین موشن (Medium)", "localize": "ترجمه و دوبله"}.get(str(data.get("engine") or ""), "رندر ویدیو")
+    duration = 0.0
+    try:
+        from app.studio_store import repo
+        project = await repo.get_project(str(data["project_id"]), owner) if data.get("project_id") else None
+        if project and project.get("engine") == "talking" and project.get("external_ref"):
+            from app import creative_plan, jobs, talking_reel
+            job = jobs.get(str(project["external_ref"]))
+            state = talking_reel.load(job.dir) if job else {}
+            style = state.get("variant") or state.get("style") or ""
+            label = (creative_plan.STYLES.get(style) or {}).get("label")
+            if label:
+                engine += f" · {label}"
+            duration = float(state.get("duration") or 0)
+    except Exception:
+        log.debug("admin caption: engine details unavailable", exc_info=True)
+    details = []
+    if path is not None:
+        import re
+        version = re.search(r"v(\d+)(?:_preview)?\.mp4$", path.name)
+        if version:
+            details.append(f"نسخهٔ {_number(int(version[1]))}")
+        if not duration and path.is_file():
+            try:
+                import subprocess
+                probe = await asyncio.to_thread(subprocess.run, ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                                                capture_output=True, text=True, timeout=20)
+                duration = float(probe.stdout.strip() or 0)
+            except Exception:
+                pass
+    if duration:
+        details.append(f"{_number(round(duration))} ثانیه")
+    if path is not None:
+        try:
+            from app import media_archive
+            size, _ = media_archive.media_size_time(path, owner)
+            if size:
+                details.append(f"{size / 1e6:.1f}".translate(str.maketrans("0123456789.", "۰۱۲۳۴۵۶۷۸۹٫")) + " مگابایت")
+        except Exception:
+            pass
+    return engine, " · ".join(details)
+
+
+async def _admin_caption(db, prefix: str, conversation: str, owner: str, kind: str, data: dict, title: str, path: Path | None = None) -> str:
+    """The administrators' card for one output, one fact per line: whose it is, which chat, which engine and style, what it is (version,
+    length, size), exactly how many credits were taken from the user for it (the usage since this chat's previous output in the feed), the
+    user's balance now, and the chat's total."""
     from sqlalchemy import func, select
     from app.models import CreditLedger, StudioConversation, UserModel
     from app.studio_store import AsyncSessionLocal
@@ -254,23 +307,35 @@ async def _admin_caption(db, prefix: str, conversation: str, owner: str, kind: s
         since = int(await db.get(prefix + f"adminfeed:ledger:{conversation}") or 0)
         columns = (func.coalesce(func.sum(CreditLedger.input_tokens), 0), func.coalesce(func.sum(CreditLedger.output_tokens), 0),
                    func.coalesce(func.sum(CreditLedger.cache_tokens), 0), func.coalesce(-func.sum(CreditLedger.amount), 0),
-                   func.coalesce(func.max(CreditLedger.id), 0))
+                   func.coalesce(func.max(CreditLedger.id), 0), func.count(CreditLedger.id))
         base = select(*columns).where(CreditLedger.conversation_id == conversation, CreditLedger.kind == "usage")
-        new_in, new_out, new_cache, new_credits, last = (await session.execute(base.where(CreditLedger.id > since))).one()
-        all_in, all_out, all_cache, all_credits, _ = (await session.execute(base)).one()
+        new_in, new_out, new_cache, new_credits, last, calls = (await session.execute(base.where(CreditLedger.id > since))).one()
+        all_in, all_out, all_cache, all_credits, _, _ = (await session.execute(base)).one()
+        balance = await session.scalar(select(CreditLedger.balance_after).where(CreditLedger.user_id == str(owner))
+                                       .order_by(CreditLedger.id.desc()).limit(1))
     if last:
         await db.set(prefix + f"adminfeed:ledger:{conversation}", int(last), ex=90 * 86400)
+    engine, details = await _engine_line(owner, kind, data, path)
     who = (user.name or "").strip() if user else ""
-    contact = (user.phone or user.email or "") if user else ""
-    engine = {"pro.output": "Pro / Claude", "motion.completed": "موشن", "render.completed": "رندر"}.get(kind, kind)
-    lines = [f"📦 خروجی جدید ({engine})",
-             f"👤 {who or 'کاربر'} — {contact} (#{owner})".replace(" —  (", " ("),
-             f"💬 {(chat.title if chat else '')[:80]}"]
+    contact = (user.email or user.phone or "") if user else ""
+    rule = "━━━━━━━━━━━━"
+    lines = ["✅ خروجی جدید آماده شد", rule,
+             f"👤 کاربر: {who or 'بی‌نام'} (شمارهٔ {_number(int(owner)) if str(owner).isdigit() else owner})"]
+    if contact:
+        lines.append(f"✉️ {contact}")
+    lines.append(f"💬 چت: «{(chat.title if chat else '') or 'بی‌عنوان'}»"[:120])
+    lines.append(f"⚙️ موتور: {engine}")
+    if details:
+        lines.append(f"🎬 {details}")
     if title.strip():
-        lines.append(f"🎬 {title.strip()[:80]}")
-    lines.append(f"🔢 از خروجی قبلی: {_number(new_in + new_out + new_cache)} توکن (ورودی {_number(new_in)}، خروجی {_number(new_out)}، کش {_number(new_cache)})"
-                 f" — {_number(new_credits)} اعتبار")
-    lines.append(f"Σ کل این چت: {_number(all_in + all_out + all_cache)} توکن — {_number(all_credits)} اعتبار")
+        lines.append(f"📄 فایل منبع: {title.strip()[:60]}")
+    lines += [rule,
+              f"💳 کسر از اعتبار کاربر برای همین خروجی: {_number(new_credits)} اعتبار",
+              f"     {_number(calls)} فراخوانی مدل · {_number(new_in + new_out + new_cache)} توکن"
+              f" (ورودی {_number(new_in)} · خروجی {_number(new_out)} · کش {_number(new_cache)})"]
+    if balance is not None:
+        lines.append(f"💰 اعتبار باقی‌ماندهٔ کاربر: {_number(balance)}")
+    lines.append(f"📊 جمع کل این چت: {_number(all_credits)} اعتبار · {_number(all_in + all_out + all_cache)} توکن")
     return "\n".join(lines)[:1000]
 
 
@@ -311,7 +376,7 @@ async def _send_admin(db, tg, token, identifier):
                     attempts = int(await db.get(item + ":failures") or 0)
                     caption = await db.get(item + ":caption")
                     if not caption:
-                        caption = await _admin_caption(db, prefix, conversation, owner, kind, data, title)
+                        caption = await _admin_caption(db, prefix, conversation, owner, kind, data, title, path)
                         await db.set(item + ":caption", caption, ex=HISTORY_SECONDS)
                     size, modified = media_archive.media_size_time(path, owner)
                     identity = hashlib.sha256(f"admin:{path.resolve()}:{size}:{modified}".encode()).hexdigest()
