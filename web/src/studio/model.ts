@@ -36,7 +36,7 @@ export interface ActivityStep {
 export type TimelineItem =
   | { kind: "message"; id: string; role: "user" | "assistant"; content: string; attachments: string[]; createdAt: number; pending?: boolean; failed?: boolean; narration?: boolean; pro?: boolean }
   | { kind: "activity"; id: string; steps: ActivityStep[]; live: boolean }
-  | { kind: "render"; id: string; projectId: string; startedAt: number }
+  | { kind: "render"; id: string; projectId: string; startedAt: number; done?: number; version?: number }
   | { kind: "question"; id: string; question: string; choices: QuestionChoice[]; seq: number; style: boolean }
   | { kind: "discovery"; id: string; analysisId: string }
   | { kind: "motion"; id: string; motionId: string; run?: number; version?: number; startedAt?: number; summaries?: { plan?: string; ready?: string } }
@@ -199,7 +199,7 @@ export function renderView(project: StudioProject | undefined): RenderView {
   if (observed.output) return { phase: "done", output: String(observed.output), progress: 100, stageLabel: "Your video is ready" };
   if (project.status === "error" || observed.status === "error") return { phase: "failed", stageLabel: "Rendering stopped", message: observed.message ? String(observed.message) : undefined };
   if (project.status === "done") return { phase: "finalizing", progress: 100, stageLabel: "Finalizing your video" };
-  if (isRenderStage(stage)) {
+  if (isRenderStage(stage) || stage.startsWith("cloud ")) {         // every engine's cloud render (provisioning, rendering, uploading, …) is the render
     if (progress != null && progress >= 100) return { phase: "finalizing", progress, stageLabel: "Finalizing your video" };
     return { phase: "rendering", progress, stageLabel: RENDER_STAGE_LABELS[stage] || "Rendering your video" };
   }
@@ -246,6 +246,7 @@ export function buildTimeline({ messages, events, projects, pending, processing,
 
   const items: TimelineItem[] = [];
   const placedRender = new Set<string>();
+  const completedRuns = new Map<string, number>();
   let block: { id: string; steps: Map<string, ActivityStep> } | null = null;
   const projectIds = new Set(projects.map(project => project.id));
   const lastFailure = new Map<string, number>();
@@ -352,17 +353,37 @@ export function buildTimeline({ messages, events, projects, pending, processing,
       continue;
     }
     // A cloud render (stage "cloud provisioning", "cloud rendering", …) opens the render card too: its details come from the cloud ledger.
-    const renderish = event.type.startsWith("render.") || (["tool.progress", "tool.failed"].includes(event.type) && (isRenderStage(event.data.stage) || stageKey(event.data.stage).startsWith("cloud ")));
+    // One rule for every engine: a run's render card opens when its cloud render starts (the first cloud report), or when the run finishes if it
+    // never went to the cloud. Planning, writing, cutting and checking before that are the engine's steps in the chat, not a render card.
+    const renderish = event.type === "render.completed" || (["tool.started", "tool.progress", "tool.failed"].includes(event.type) && stageKey(event.data.stage).startsWith("cloud "));
     if (renderish && projectId && projectIds.has(projectId)) {
-      if (event.type === 'render.started' && placedRender.has(projectId)) {
-        const previous=items.findIndex(item=>item.kind==='render' && item.projectId===projectId);
-        if(previous>=0) items.splice(previous,1);
+      // A new run of any engine (a render event after its version finished; the engines do not always say «render.started»): the finished
+      // version stays where it was, as its own message (its own video file and, where the engine made them, its frames). A run that did not
+      // finish, or whose file is not known, gives its place to the new one.
+      const previous = items.findIndex(item => item.kind === 'render' && item.projectId === projectId && !item.version);
+      const card = previous >= 0 ? items[previous] as Extract<TimelineItem, { kind: "render" }> : null;
+      const files: string[] = (projects.find(p => p.id === projectId)?.state as any)?.output_files || [];
+      const nextRun = Boolean(card?.done) && files.length >= (card?.done || 0) && event.type !== 'render.completed' && String(event.data.status || '') !== 'done';
+      if (nextRun && card) {
+        card.version = card.done; card.id = `r-${projectId}-v${card.done}`;
+        placedRender.delete(projectId);
+      } else if (event.type === 'render.started' && placedRender.has(projectId)) {
+        if (previous >= 0) items.splice(previous, 1);
         placedRender.delete(projectId);
       }
       if (!placedRender.has(projectId)) {
         flush();
         placedRender.add(projectId);
         items.push({ kind: "render", id: `r-${projectId}`, projectId, startedAt: entry.t });
+      }
+      if (event.type === 'render.completed') {
+        // the n-th run that finished made the n-th version file (a run counts once, however often its completion is reported)
+        const open = items.find(item => item.kind === 'render' && item.projectId === projectId && !item.version) as Extract<TimelineItem, { kind: "render" }> | undefined;
+        if (open && !open.done) {
+          const count = (completedRuns.get(projectId) || 0) + 1;
+          completedRuns.set(projectId, count);
+          open.done = count;
+        }
       }
       continue;
     }
@@ -419,6 +440,17 @@ export function buildTimeline({ messages, events, projects, pending, processing,
   if (discoveryId && !items.some(item => item.kind === "discovery")) items.push({ kind: "discovery", id: `dv-${discoveryId}`, analysisId: discoveryId });
   if (motionId && !items.some(item => item.kind === "motion")) items.push({ kind: "motion", id: `mg-${motionId}`, motionId, run: 0 });
 
+  // A finished version whose project is already making the next one (still planning or cutting, before its cloud render): the finished card
+  // stays as that version, not a card of the new run.
+  for (const item of items) {
+    if (item.kind !== "render" || item.version || !item.done) continue;
+    const project = projects.find(p => p.id === item.projectId);
+    const files: string[] = (project?.state as any)?.output_files || [];
+    if (project && files.length >= item.done && (renderView(project).phase !== "done" || files.length > item.done)) {
+      item.version = item.done; item.id = `r-${item.projectId}-v${item.done}`;
+    }
+  }
+
   // A render card for any project that is rendering or finished but whose events were not seen
   // in this session (e.g. a project opened from history).
   for (const project of projects) {
@@ -427,9 +459,9 @@ export function buildTimeline({ messages, events, projects, pending, processing,
     // A failure with no render stage is already shown as a failed step; don't relabel it "rendering".
     // A queued project that has started rendering (preparing the source, subtitles, ...) is a live render: the chat shows the same card as the tabs.
     // The Claude talking engine plans, cuts, draws and checks before it renders: until its stage says rendering, those are steps in the chat, not a render card.
-    const claudeEditing = String((project.state as any)?.last_observed?.stage || "").trim().toLowerCase() === "claude talking";
-    const started = view.phase === "queued" && project.status === "running" && Boolean(project.state?.render_started) && !claudeEditing;
-    if (view.phase === "idle" || (view.phase === "queued" && !started) || view.phase === "failed") continue;
+    // Same rule as the events: only a finished video, or a run whose cloud render has begun, has a card.
+    const onCloud = stageKey((project.state as any)?.last_observed?.stage).startsWith("cloud ");
+    if (view.phase !== "done" && !onCloud) continue;
     items.push({ kind: "render", id: `r-${project.id}`, projectId: project.id, startedAt: parseTime(project.updated_at) });
   }
 
@@ -460,7 +492,7 @@ export function buildTimeline({ messages, events, projects, pending, processing,
   // may have landed above later messages (a re-render started after others), and the finished video must appear at the bottom, not where the
   // first render once was. A running card's clock starts at the request that started this run.
   const phaseOf = (item: TimelineItem) => renderView(projects.find(project => project.id === (item as { projectId: string }).projectId)).phase;
-  const cards = filtered.filter(item => item.kind === "render" && phaseOf(item) !== "idle");
+  const cards = filtered.filter(item => item.kind === "render" && !item.version && phaseOf(item) !== "idle");
   if (cards.length) {
     const updated = (item: TimelineItem) => parseTime(projects.find(project => project.id === (item as { projectId: string }).projectId)?.updated_at || "");
     const latest = cards.reduce((best, item) => updated(item) >= updated(best) ? item : best);

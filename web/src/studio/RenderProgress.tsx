@@ -25,7 +25,7 @@ export function RenderProgress({ project }: { project: StudioProject; hideLabel?
 
 /** Every frame the engine has made, in time order, in a strip that scrolls sideways (kept at the newest end while it grows); a click opens the
  * frame large, with the previous / next frame on the arrows or the keyboard. */
-function LiveFrames({ projectId, frames }: { projectId: string; frames: string[] }) {
+export function LiveFrames({ projectId, frames, version }: { projectId: string; frames: string[]; version?: number }) {
   const strip = React.useRef<HTMLDivElement>(null);
   const [open, setOpen] = React.useState<number | null>(null);
   const atEnd = React.useRef(true);
@@ -43,7 +43,7 @@ function LiveFrames({ projectId, frames }: { projectId: string; frames: string[]
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, frames.length]);
-  const url = (name: string) => `/api/studio/projects/${projectId}/live-frames/${name}`;
+  const url = (name: string) => `/api/studio/projects/${projectId}/live-frames/${name}${version ? `?version=${version}` : ""}`;
   const second = (name: string) => Math.round(Number(name.slice(2, -4)) || 0);
   return <>
     <div className="rc-frames" dir="ltr" ref={strip} aria-label={`فریم‌های ساخته‌شده از ریلز (${faNumber(frames.length)})`}

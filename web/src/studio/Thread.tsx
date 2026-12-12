@@ -4,7 +4,7 @@ import { api, authFetch, StudioConversation, StudioEvent, StudioProject } from "
 import { AuthenticatedMedia, useAuthenticatedMediaUrl } from "../AuthenticatedMedia";
 import { Icon } from "../components/Icon";
 import { ActivityBlock, ThinkingRow } from "./Activity";
-import { RenderCard } from "./RenderCard";
+import { PastRenderCard, RenderCard } from "./RenderCard";
 import { ProJobCard } from "./ProJobCard";
 import { DiscoveryPanel } from "./Discovery";
 import { MotionGraphicCard } from "./MotionGraphic";
@@ -93,6 +93,7 @@ export function Thread({ items, conversation, projects, localFiles, thinking, co
       if (item.kind === "activity") return <li key={item.id} className="thread-aux"><ActivityBlock steps={item.steps} live={item.live} retryHref={retryHref} onOpenEditor={onOpenEditor && projects.length ? () => onOpenEditor(projects[projects.length - 1].id) : undefined}/></li>;
       if (item.kind === "render") {
         const project = projects.find(p => p.id === item.projectId);
+        if (project && item.version) return <li key={item.id} className="thread-aux"><PastRenderCard project={project} version={item.version}/></li>;
         return project ? <li key={item.id} className="thread-aux"><RenderCard project={project} sourceUrl={sourceUrl} startedAt={item.startedAt} compact={compactRender} onOpenPreview={() => onOpenPreview(project.id)} onEditAgain={() => onEditAgain(project.id)} retryHref={retryHref} onOpenEditor={onOpenEditor ? () => onOpenEditor(project.id) : undefined}/></li> : null;
       }
       if (item.kind === "pro_job") return <li key={item.id} className="thread-aux"><ProJobCard data={item.data} startedAt={item.startedAt} conversationId={conversation?.id} sourceUrl={sourceUrl}/></li>;

@@ -58,8 +58,8 @@ test('uploaded logo approval gate is actionable without waiting for a heartbeat'
 
 test('a new render moves its single card after the revision message', () => {
   const items=buildTimeline({messages:[msg(1,'user',0),msg(2,'user',10,'replace logo')],
-    events:[ev(1,'render.started',1,{project_id:'p1'}),ev(2,'render.started',11,{project_id:'p1'})],
-    projects:[project({last_observed:{status:'running',stage:'rendering',progress:97}})],processing:true});
+    events:[ev(1,'render.started',1,{project_id:'p1'}),ev(2,'tool.progress',1,{project_id:'p1',stage:'cloud rendering'}),ev(3,'render.started',11,{project_id:'p1'}),ev(4,'tool.progress',11,{project_id:'p1',stage:'cloud rendering'})],
+    projects:[project({last_observed:{status:'running',stage:'cloud rendering',progress:97}})],processing:true});
   assert.equal(items.filter(i=>i.kind==='render').length,1);
   assert.equal(items.at(-1).kind,'render');
   assert.equal(items.at(-1).startedAt,T0+11000);
@@ -89,8 +89,8 @@ test("repeated progress events fold into one step but keep every event", () => {
 });
 
 test("render progress never creates activity rows: one render card per project", () => {
-  const events = [1, 2, 3, 4].map(n => ev(n, "tool.progress", 5 + n, { project_id: "p1", stage: "rendering", progress: 90 + n }));
-  const items = buildTimeline({ messages: [msg(1, "user", 0)], events, projects: [project({ last_observed: { stage: "rendering", progress: 94 } })], processing: true });
+  const events = [1, 2, 3, 4].map(n => ev(n, "tool.progress", 5 + n, { project_id: "p1", stage: "cloud rendering", progress: 90 + n }));
+  const items = buildTimeline({ messages: [msg(1, "user", 0)], events, projects: [project({ last_observed: { stage: "cloud rendering", progress: 94 } })], processing: true });
   assert.equal(items.filter(i => i.kind === "render").length, 1);
   assert.equal(items.filter(i => i.kind === "activity").length, 0);
 });
@@ -240,25 +240,43 @@ test("a non-render failure is shown once, as a failed step, not as a render card
   assert.equal(items.find(i => i.kind === "activity").steps.at(-1).status, "failed");
 });
 
-test('a project that started rendering shows the render card even while its stage is still the preparation', () => {
-  const project = { id: 'p1', engine: 'talking', status: 'running', title: 't', updated_at: '2026-01-01T00:00:10Z', state: { render_started: true, last_observed: { stage: 'planning render', progress: 35 } } };
-  const items = buildTimeline({ messages: [], events: [], projects: [project], processing: true });
-  assert.ok(items.some(item => item.kind === 'render' && item.projectId === 'p1'));
-  const waiting = { ...project, state: { last_observed: { stage: 'planning render', progress: 35 } } };
-  assert.ok(!buildTimeline({ messages: [], events: [], projects: [waiting], processing: true }).some(item => item.kind === 'render'));
+test('every engine opens the render card only when its cloud render starts, never while it prepares', () => {
+  for (const engine of ['talking', 'motion', 'localize']) {
+    const preparing = { id: 'p1', engine, status: 'running', title: 't', updated_at: '2026-01-01T00:00:10Z', state: { render_started: true, last_observed: { stage: 'planning render', progress: 35 } } };
+    assert.ok(!buildTimeline({ messages: [], events: [], projects: [preparing], processing: true }).some(item => item.kind === 'render'));
+    assert.ok(!buildTimeline({ messages: [], events: [ev(1, 'render.started', 1, { project_id: 'p1' }), ev(2, 'tool.progress', 2, { project_id: 'p1', stage: 'rendering' })], projects: [preparing], processing: true }).some(item => item.kind === 'render'));
+    const cloud = { ...preparing, state: { render_started: true, last_observed: { stage: 'cloud provisioning', progress: 40 } } };
+    assert.ok(buildTimeline({ messages: [], events: [ev(1, 'tool.started', 2, { project_id: 'p1', stage: 'cloud render' })], projects: [cloud], processing: true }).some(item => item.kind === 'render' && item.projectId === 'p1'));
+    assert.ok(buildTimeline({ messages: [], events: [], projects: [cloud], processing: true }).some(item => item.kind === 'render' && item.projectId === 'p1'));
+  }
+});
+
+test('a finished version stays as its own message; the next run gets a new card only when its cloud render starts', () => {
+  const base = { id: 'p1', engine: 'talking', title: 't', updated_at: at(200) };
+  const events = [ev(1, 'tool.progress', 10, { project_id: 'p1', stage: 'cloud rendering' }), ev(2, 'render.completed', 20, { project_id: 'p1', status: 'done' })];
+  const messages = [msg(1, 'user', 0), msg(2, 'user', 100, 'again')];
+  const editing = { ...base, status: 'running', state: { output_files: ['talking_reel_v1.mp4'], last_observed: { stage: 'claude talking', progress: 20 } } };
+  let cards = buildTimeline({ messages, events: [...events, ev(3, 'tool.progress', 110, { project_id: 'p1', stage: 'claude talking' })], projects: [editing], processing: true }).filter(i => i.kind === 'render');
+  assert.deepEqual(cards.map(c => c.version), [1]);
+  const cloud = { ...editing, state: { ...editing.state, last_observed: { stage: 'cloud rendering', progress: 60 } } };
+  const items = buildTimeline({ messages, events: [...events, ev(3, 'tool.progress', 150, { project_id: 'p1', stage: 'cloud rendering' })], projects: [cloud], processing: true });
+  cards = items.filter(i => i.kind === 'render');
+  assert.deepEqual(cards.map(c => c.version), [1, undefined]);
+  assert.ok(items.indexOf(cards[0]) < items.findIndex(i => i.kind === 'message' && i.content === 'again'));
+  assert.equal(items.at(-1), cards[1]);
 });
 
 test('the Claude talking engine shows no render card while it plans, cuts and draws; only when it renders', () => {
   const editing = { id: 'p1', engine: 'talking', status: 'running', title: 't', updated_at: '2026-01-01T00:00:10Z', state: { render_started: true, last_observed: { stage: 'claude talking', progress: 18 } } };
   assert.ok(!buildTimeline({ messages: [], events: [], projects: [editing], processing: true }).some(item => item.kind === 'render'));
-  const rendering = { ...editing, state: { render_started: true, last_observed: { stage: 'rendering', progress: 70 } } };
+  const rendering = { ...editing, state: { render_started: true, last_observed: { stage: 'cloud rendering', progress: 70 } } };
   assert.ok(buildTimeline({ messages: [], events: [], projects: [rendering], processing: true }).some(item => item.kind === 'render' && item.projectId === 'p1'));
 });
 
 test('a running render card is the last item and its clock starts at the latest request', () => {
-  const running = { id: 'p1', engine: 'talking', status: 'running', title: 't', updated_at: at(1), state: { render_started: true, last_observed: { stage: 'rendering', progress: 74 } } };
+  const running = { id: 'p1', engine: 'talking', status: 'running', title: 't', updated_at: at(1), state: { render_started: true, last_observed: { stage: 'cloud rendering', progress: 74 } } };
   const messages = [msg(1, 'user', 0), msg(2, 'assistant', 2), msg(3, 'user', 100), msg(4, 'assistant', 101, 'پذیرفته شد')];
-  const events = [ev(1, 'render.started', 1, { project_id: 'p1' }), ev(2, 'tool.progress', 2, { project_id: 'p1', stage: 'rendering', progress: 10 })];
+  const events = [ev(1, 'render.started', 1, { project_id: 'p1' }), ev(2, 'tool.progress', 2, { project_id: 'p1', stage: 'cloud rendering', progress: 10 })];
   const items = buildTimeline({ messages, events, projects: [running], processing: true });
   assert.equal(items[items.length - 1].kind, 'render');
   assert.equal(items[items.length - 1].startedAt, T0 + 100 * 1000);
@@ -267,7 +285,7 @@ test('a running render card is the last item and its clock starts at the latest 
 test('the card of a finished render waiting for review is also the last item, after later messages', () => {
   const finished = { id: 'p1', engine: 'talking', status: 'running', title: 't', updated_at: at(50), state: { candidate_output: '/x/v2.mp4', creative_review: { status: 'pending' }, last_observed: { stage: 'done' } } };
   const messages = [msg(1, 'user', 0), msg(2, 'assistant', 60, 'پیام بعدی')];
-  const events = [ev(1, 'render.started', 1, { project_id: 'p1' })];
+  const events = [ev(1, 'tool.progress', 1, { project_id: 'p1', stage: 'cloud rendering' })];
   const items = buildTimeline({ messages, events, projects: [finished], processing: false });
   assert.equal(items[items.length - 1].kind, 'render');
 });

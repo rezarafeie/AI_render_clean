@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from dataclasses import dataclass, field
@@ -107,7 +108,41 @@ def save(job_dir: Path, state: dict) -> dict:
     tmp = _path(job_dir).with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1))
     tmp.replace(_path(job_dir))
+    if state.get("status") == "done":
+        keep_version_frames(job_dir, state)
     return state
+
+
+STILL_NAME = re.compile(r"s_[0-9]+(?:\.[0-9]+)?\.jpg")
+
+
+def stills_dir(job_dir: Path, variant: str | None) -> Path:
+    """Where the engine of this reel writes its quality-check frames: Talking 5 in claude/, the premium engines in premium/ or premium_motion/."""
+    return job_dir / "talking_reel_work" / (variant if variant in ("premium", "premium_motion") else "claude") / "stills"
+
+
+def keep_version_frames(job_dir: Path, state: dict) -> None:
+    """A finished version keeps its own frames (exports/frames_v<N>/, hard links): the chat shows them under that version's card after a newer
+    version has made new ones. Done once per version."""
+    match = re.fullmatch(r"exports/talking_reel_v(\d+)\.mp4", str(state.get("output") or ""))
+    if not match:
+        return
+    target = job_dir / "exports" / f"frames_v{match[1]}"
+    source = stills_dir(job_dir, state.get("variant"))
+    if target.exists() or not source.is_dir():
+        return
+    try:
+        names = [p for p in source.iterdir() if STILL_NAME.fullmatch(p.name)]
+        if not names:
+            return
+        target.mkdir(parents=True)
+        for path in names:
+            try:
+                os.link(path, target / path.name)
+            except OSError:
+                shutil.copy2(path, target / path.name)
+    except OSError:
+        log.warning("the frames of %s could not be kept", target, exc_info=True)
 
 
 def recover_interrupted(jobs_root: Path) -> int:

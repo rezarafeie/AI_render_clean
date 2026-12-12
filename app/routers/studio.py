@@ -62,13 +62,66 @@ def _stills_dir(job) -> Path | None:
     """Where the talking engine of this job writes its quality-check frames: Talking 5 in claude/, the premium engines in premium/ or premium_motion/."""
     if not job:
         return None
+    from app import talking_reel
     try:
-        from app import talking_reel
         variant = talking_reel.load(job.dir).get("variant")
     except Exception:
         variant = None
-    name = variant if variant in ("premium", "premium_motion") else "claude"
-    return job.dir / "talking_reel_work" / name / "stills"
+    return talking_reel.stills_dir(job.dir, variant)
+
+
+_VERSION_FILES = {"talking": ("talking_reel_v*.mp4", re.compile(r"talking_reel_v(\d+)\.mp4")),
+                  "motion": ("v*.mp4", re.compile(r"v(\d+)\.mp4")),
+                  "localize": ("localized_v*.mp4", re.compile(r"localized_v(\d+)\.mp4"))}
+
+
+def _exports_of(project: dict) -> tuple[Path | None, str]:
+    """The folder that holds every finished version of the project's video, and the owner its archived (R2) files are recorded under."""
+    ref = str(project.get("external_ref") or "")
+    if not ref or Path(ref).name != ref:
+        return None, ""
+    if project.get("engine") == "localize":
+        from app import localize
+        return localize.LOCALIZE_ROOT / ref / "exports", str(project.get("user_key") or "")
+    job = jobstore.get(ref)
+    return (job.dir / "exports", str(job.user_id or "")) if job else (None, "")
+
+
+def _output_files(project: dict) -> list[str]:
+    """Every finished version of the project's video (all engines), oldest first: the chat keeps each run as its own message with its own file."""
+    kind = _VERSION_FILES.get(str(project.get("engine") or ""))
+    if not kind:
+        return []
+    try:
+        exports, owner = _exports_of(project)
+        if not exports or not exports.is_dir():
+            return []
+        from app.media_archive import media_paths
+        found = [(int(m[1]), p.name) for p in media_paths(exports, kind[0], owner) if (m := kind[1].fullmatch(p.name))]
+        return [name for _, name in sorted(found)]
+    except Exception:
+        return []
+
+
+def _version_frames(ref: str | None) -> dict[str, list[str]]:
+    """The frames each finished version kept (exports/frames_v<N>/), in time order: the chat shows them under that version's own card."""
+    if not ref:
+        return {}
+    try:
+        job = jobstore.get(ref)
+        exports = job.dir / "exports" if job else None
+        if not exports or not exports.is_dir():
+            return {}
+        found = {}
+        for folder in exports.iterdir():
+            match = re.fullmatch(r"frames_v(\d+)", folder.name)
+            if match and folder.is_dir():
+                names = sorted((p.name for p in folder.iterdir() if _LIVE_FRAME.fullmatch(p.name)), key=lambda n: float(n[2:-4]))
+                if names:
+                    found[match[1]] = names[:60]
+        return found
+    except Exception:
+        return {}
 
 
 def _live_frames(ref: str | None) -> list[str]:
@@ -127,6 +180,13 @@ def _public_project(project: dict) -> dict:
         cloud = _cloud_attempts(result.get("external_ref"))
         if cloud:
             state["cloud_render"] = cloud
+    if result.get("engine") == "talking":
+        kept = _version_frames(result.get("external_ref"))
+        if kept:
+            state["version_frames"] = kept
+    files = _output_files(result)
+    if files:
+        state["output_files"] = files
     assets = state.get("source_assets") or []
     state["source_assets"] = [{"index": index, "name": Path(str(item)).name} for index, item in enumerate(assets)]
     inspection = state.get("url_inspection")
@@ -893,14 +953,16 @@ async def scene_audio(request: Request, project_id: str, index: int):
 
 
 @router.get("/projects/{project_id}/live-frames/{name}")
-async def live_frame(request: Request, project_id: str, name: str):
-    """One frame of the reel being made (the engine's quality-check stills), shown in the render card while it works."""
+async def live_frame(request: Request, project_id: str, name: str, version: int | None = None):
+    """One frame of the reel being made (the engine's quality-check stills), shown in the render card while it works; with `version`, one
+    of the frames that finished version kept."""
     if not _LIVE_FRAME.fullmatch(name):
         raise HTTPException(404, "frame not found")
     try: project = await repo.get_project(project_id, _user(request))
     except KeyError: raise HTTPException(404, "project not found")
     job = jobstore.get(project.get("external_ref")) if project.get("external_ref") else None
-    path = (_stills_dir(job) / name) if job else None
+    folder = (job.dir / "exports" / f"frames_v{version}") if job and version and version > 0 else _stills_dir(job) if job else None
+    path = (folder / name) if folder else None
     if not path or not path.is_file():
         raise HTTPException(404, "frame not found")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
@@ -1104,6 +1166,10 @@ async def project_output(request: Request, project_id: str, candidate: bool = Fa
         from app import localize
         state = localize.load(ref)
         path = localize.LOCALIZE_ROOT / ref / state.get("output", "")
+        if file:
+            if not _VERSION_FILES["localize"][1].fullmatch(file):
+                raise HTTPException(404, 'version not found')
+            path = localize.LOCALIZE_ROOT / ref / "exports" / file
     elif project["engine"] == "talking" and ref:
         from app import talking_reel
         job = jobstore.get(ref); state = talking_reel.load(job.dir) if job else {}
@@ -1117,7 +1183,12 @@ async def project_output(request: Request, project_id: str, candidate: bool = Fa
             raise HTTPException(404, 'output not found')
     elif project["engine"] == "motion" and ref:
         job = jobstore.get(ref)
-        path = job.dir / "exports" / job.render.output if job and job.render.output else None
+        name = job.render.output if job else None
+        if file and job:                                   # one earlier version (the chat keeps each run's own video)
+            if not _VERSION_FILES["motion"][1].fullmatch(file):
+                raise HTTPException(404, 'version not found')
+            name = file
+        path = job.dir / "exports" / name if job and name else None
     if path is None: raise HTTPException(404, "output is not ready")
     from app.media_archive import serve
     return await asyncio.to_thread(serve, request, path, user, media_type="video/mp4", filename=path.name)
