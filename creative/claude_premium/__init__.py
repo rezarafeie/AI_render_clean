@@ -1038,6 +1038,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     else:
         note("plan", f"تدوینگر (Opus) دارد متن {len(words)} کلمه‌ای را می‌خواند و نقشهٔ لحظه‌ها را می‌چیند: هوک، عنوان، فهرست، مفهوم کلیدی، اوج")
         progress(18, "دارم نقشهٔ لحظه‌ها را می‌چینم.")
+        shutil.rmtree(work / "stills", ignore_errors=True)             # a fresh build: the last film's stills must not show as this one's live frames
         p = ct._waiting(progress, 18, "دارم نقشهٔ لحظه‌ها را می‌چینم", lambda: plan(words, context, dense=dense))
         _save_checkpoint(work, fp, ck, plan=p.model_dump(), code={}, graded=None, segs={}, rendered=False)
     drops = set(p.drop) | ct.auto_drops(words)
