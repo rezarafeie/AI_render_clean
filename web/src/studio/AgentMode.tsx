@@ -3,6 +3,9 @@ import React from "react";
 import { api, AgentMode, StudioAgentRun } from "../api";
 import { Icon } from "../components/Icon";
 import { Menu } from "../components/Menu";
+import { Link } from "react-router-dom";
+import { hasPaid, isPaidEngine, Paywall, usePaid } from "../components/Paywall";
+import { friendlyError } from "../ui";
 
 export const agentModes = [
   {id: "lite" as const, name: "Lite", hint: "سریع، برای ادیت‌های روزمره"},
@@ -11,16 +14,21 @@ export const agentModes = [
 ];
 
 export function AgentModeSelector({value, onChange}: {value: AgentMode; onChange: (mode: AgentMode) => void}) {
-  return <Menu label="Agent mode" side="top" trigger={props => <button type="button" className="composer-agent" {...props}>
+  const paid = usePaid();
+  const [offer, setOffer] = React.useState<AgentMode | null>(null);
+  const choose = async (mode: AgentMode) => {
+    if (isPaidEngine(mode) && !paid && !(await hasPaid())) setOffer(mode); else onChange(mode);
+  };
+  return <><Menu label="Agent mode" side="top" trigger={props => <button type="button" className="composer-agent" {...props}>
     <span>{agentModes.find(m => m.id === value)?.name || "Lite"}</span><Icon name="chevronDown" size={12}/>
   </button>}>
     {close => <>{agentModes.map(mode => <button type="button" key={mode.id} role="menuitem" className="menu-item agent-option"
-      aria-current={mode.id === value ? "true" : undefined} onClick={() => {onChange(mode.id); close();}}>
+      aria-current={mode.id === value ? "true" : undefined} data-locked={(isPaidEngine(mode.id) && !paid) || undefined} onClick={() => {close(); void choose(mode.id);}}>
       <span aria-hidden="true" className="agent-tick">{mode.id === value ? "✓" : ""}</span>
-      <span><b>{mode.name}</b><small>{mode.hint}</small></span>
+      <span><b>{mode.name}{isPaidEngine(mode.id) && !paid ? <i className="paid-tag"><Icon name="crown" size={11}/><span>ویژهٔ مشترکان</span></i> : null}</b><small>{mode.hint}</small></span>
     </button>)}
     <a className="menu-item agent-option agent-guide-link" href="/guide" role="menuitem" onClick={close}><span aria-hidden="true" className="agent-tick"/><span><b>کدام موتور؟</b><small>راهنما و مشاور انتخاب موتور</small></span></a></>}
-  </Menu>;
+  </Menu><Paywall engine={offer} onClose={() => setOffer(null)}/></>;
 }
 
 export function AgentSettings() {
@@ -34,7 +42,9 @@ export function AgentSettings() {
       .catch(() => {if (live) setError("تنظیمات ایجنت دریافت نشد؛ دوباره صفحه را باز کنید.");});
     return () => {live = false;};
   }, []);
+  const [offer, setOffer] = React.useState<AgentMode | null>(null);
   const change = async (next: AgentMode) => {
+    if (isPaidEngine(next) && !(await hasPaid())) { setOffer(next); return; }
     setSaving(true); setError("");
     try {const saved = await api.saveAgentPreferences(next); setMode(saved.default_agent_mode);}
     catch {setError("ذخیرهٔ حالت پیش‌فرض انجام نشد. دوباره تلاش کنید.");}
@@ -50,7 +60,28 @@ export function AgentSettings() {
         </select></div>
     </div>
     {error ? <p className="notice" data-tone="error" role="alert">{error}</p> : null}
+    <Paywall engine={offer} onClose={() => setOffer(null)}/>
   </section>;
+}
+
+/** The chat stopped because the credit ran out: buy, and it goes on by itself; the button is for credit that is already there. */
+export function CreditStopCard({conversationId, onChanged}: {conversationId: string; onChanged: () => void}) {
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const resume = async () => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { await api.creditResume(conversationId); onChanged(); }
+    catch (e) { setError(friendlyError(e, "continue")); }
+    finally { setBusy(false); }
+  };
+  return <div className="action-card credit-stop" role="status">
+    <h3><Icon name="crown" size={16}/><span>اعتبار شما تمام شد</span></h3>
+    <p>کار متوقف شده و هرچه ساخته شده محفوظ است. بعد از خرید اعتبار، کار خودش از همین‌جا ادامه پیدا می‌کند.</p>
+    {error ? <p className="notice" data-tone="error" role="alert">{error}</p> : null}
+    <div className="rc-actions"><Link to="/credits" className="btn btn-sm btn-primary">خرید اعتبار</Link>
+      <button type="button" className="btn btn-sm btn-secondary" disabled={busy} onClick={() => void resume()}>{busy ? "در حال ادامه…" : "شارژ کردم، ادامه بده"}</button></div>
+  </div>;
 }
 
 /** Only actual pending Medium executions get controls; no second chat interface. */

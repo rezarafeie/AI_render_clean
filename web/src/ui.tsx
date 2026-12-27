@@ -87,6 +87,7 @@ export function uploadFailure(message: string): string {
 export function friendlyError(error: unknown, action = "complete this action"): string {
   const message = error instanceof Error ? error.message : String(error ?? "");
   if (/upload/i.test(action)) { const exact = uploadFailure(message); if (exact) return exact; }
+  if (/^402 /.test(message) && /paid_engine|Pro و Claude/.test(message)) return "موتورهای Pro و Claude ویژهٔ مشترکان است. یک بستهٔ اعتبار بخرید یا موتور Lite را انتخاب کنید.";
   if (/^402 /.test(message) && /اعتبار/.test(message)) return "اعتبار شما تمام شده است. برای ادامه، اعتبار بخرید یا افزایش دهید.";
   if (/^409 Provider lm_gateway is not configured/.test(message)) return "ادامهٔ تولید انجام نشد: مسیر تولید تصویر (photorealistic_image) در تنظیمات AI فعال نیست یا کلید Gateway در دسترس نیست. کلید مدل متنی به‌تنهایی کافی نیست. استوری‌بورد شما حفظ شده است؛ مسیر تصویر را تنظیم کنید یا از تصاویر واقعی محصول استفاده کنید.";
   if (/^503 EditorGPT Medium/.test(message)) return "EditorGPT Medium در این نصب در دسترس نیست. برای ادامه، خودتان EditorGPT Lite را از منوی کنار + انتخاب کنید؛ موتور خودکار تغییر نکرده است.";

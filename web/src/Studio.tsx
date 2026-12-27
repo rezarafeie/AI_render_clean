@@ -5,7 +5,7 @@ import { verifyLocalBackend } from "./local/backend";
 import { saveAsset, listAssets, readAsset, removeAsset, saveDraft, loadDraft, mediaMetadata } from "./local/storage";
 import { NavLink, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, AgentMode, CloudFile, CloudTransfer, StudioConversation, StudioFile, StudioEvent, StudioMessage, adminChatOwner, getAdminViewAs, setAdminViewAs } from "./api";
-import { AgentRunControls } from "./studio/AgentMode";
+import { AgentRunControls, CreditStopCard } from "./studio/AgentMode";
 import { useAuth } from "./auth/AuthContext";
 import { Icon } from "./components/Icon";
 import { useStudioLayout } from "./components/hooks";
@@ -795,19 +795,20 @@ export default function Studio() {
             retryHref={current?.status === "error" && !qualityBlocked ? advancedEditorUrl(current) || undefined : undefined}
             onOpenEditor={id => openWorkspace("edit", id)}
             onChoice={choice => void send(choice)} onRetryMessage={retryMessage}/> : null}
+          {conversation?.credit_stop ? <CreditStopCard conversationId={conversation.id} onChanged={() => void refresh()}/> : null}
           <AgentRunControls runs={conversation?.agent_runs || []} chatCredits={conversation?.credits_used} onChanged={() => void refresh()}/>
           {qualityBlocked && current ? <div className="rc-actions" aria-label="بازبینی خروجی">
             <button className="btn btn-secondary" disabled={resuming} onClick={() => void acceptOutput()}>تأیید خروجی</button>
             <button className="btn btn-secondary" disabled={resuming} onClick={() => void send('ایرادهای واقعی کنترل کیفیت همین خروجی را اصلاح کن؛ انتخاب‌های طراحی تأییدشده را حفظ کن و مدیای پولی جدید بدون تأیید تولید نکن.')}>درست کردن</button>
             {advancedEditorUrl(current) ? <a className="btn btn-secondary" href={advancedEditorUrl(current)!}>ویرایش دستی</a> : null}
-          </div> : current && (["talking", "localize"].includes(current.engine) || (current.engine === "motion" && current.state?.confirmed)) && ["error", "canceled", "paused"].includes(current.status) && !processing ? (askResume
+          </div> : current && !conversation?.credit_stop && (["talking", "localize"].includes(current.engine) || (current.engine === "motion" && current.state?.confirmed)) && ["error", "canceled", "paused"].includes(current.status) && !processing ? (askResume
             ? <div className="resume-confirm" role="alertdialog">
                 <p>تحلیل و دارایی‌های آماده دوباره تولید نمی‌شوند. تکمیل مراحل ناقص ممکن است هزینهٔ API داشته باشد؛ هر مدیای ناقص فقط یک تلاش می‌شود.</p>
                 <button className="btn" disabled={resuming} onClick={() => void resume()}>بله، ادامه بده</button>{" "}
                 <button className="btn btn-secondary" onClick={() => setAskResume(false)}>انصراف</button>
               </div>
             : <button className="btn btn-secondary" disabled={resuming} onClick={() => setAskResume(true)}><Icon name="play" size={14}/>{resuming ? "در حال ادامه…" : "ادامه از مرحلهٔ متوقف‌شده"}</button>) : null}
-          {!current && !processing && !pending && lastUserMessage && stoppedWithoutProject && lastRunIsPro ? (
+          {conversation?.credit_stop ? null : !current && !processing && !pending && lastUserMessage && stoppedWithoutProject && lastRunIsPro ? (
             // A stopped Pro run keeps its session: «ادامه بده» picks it up from the last step; resending the first request would start over.
             <button className="btn btn-secondary" disabled={sending} onClick={() => void send("ادامه بده")}><Icon name="play" size={14}/>ادامه از آخرین مرحله</button>
           ) : !current && !processing && !pending && lastUserMessage && stoppedWithoutProject ? (askRetry

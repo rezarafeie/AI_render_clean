@@ -285,6 +285,8 @@ async def get_agent_preference(request: Request):
 @router.put("/agent-preferences")
 async def put_agent_preference(request: Request, body: AgentPreference):
     from app.agents.store import preference
+    from app import credits
+    await credits.require_paid(_user(request), body.default_agent_mode)
     return {"default_agent_mode": await preference(_user(request), "lite" if body.default_agent_mode == "medium" else body.default_agent_mode)}
 
 
@@ -500,6 +502,8 @@ async def get_conversation(request: Request, conversation_id: str, messages: Opt
             payload["credits_used"] = await _chat_credits(conversation_id, _user(request), conversation.get("projects") or [])
         except Exception:
             log.warning("chat credits could not be read", exc_info=True)
+        from app import credit_stop
+        payload["credit_stop"] = credit_stop.waiting(_user(request), conversation_id)
         payload["busy"] = await busy_task      # the server's own word, whichever process is working
         return payload
     except KeyError:
@@ -725,7 +729,7 @@ async def get_attachment(request: Request, conversation_id: str, attachment_id: 
 async def send_message(request: Request, conversation_id: str, body: MessageCreate):
     user_key = _user(request)
     from app import credits
-    await credits.gate(user_key)                      # a new request needs credit; work already running is never cut
+    await credits.gate(user_key)                      # a new request needs credit; running work stops when it ends (credit_stop)
     try:
         conversation = await repo.get_conversation(conversation_id, user_key)
         if (conversation.get("state") or {}).get("scheduled_setup"):
@@ -734,6 +738,7 @@ async def send_message(request: Request, conversation_id: str, body: MessageCrea
             return await setup_message(conversation, user_key, body.content.strip(), body.attachment_ids)
         saved_mode = (conversation.get("state") or {}).get("agent_mode")
         chosen = body.agent_mode or (saved_mode if saved_mode in {"pro", "claude"} else "lite")
+        await credits.require_paid(user_key, chosen)
         if chosen == "medium": chosen = "lite"           # Medium is hidden (2026-12-11): its chats, old clients and scheduled tasks run on Lite
         # «Claude»: Claude itself with nothing of the studio around it (no skills, tools, prompt or rules); it runs in Pro's isolated container,
         # so usage, stop, the live steps and the delivery of what it makes work the same.
@@ -1832,6 +1837,16 @@ async def stop_conversation(request: Request, conversation_id: str):
         raise HTTPException(404, "conversation not found")
 
 
+@router.post("/conversations/{conversation_id}/credit-resume")
+async def credit_resume(request: Request, conversation_id: str):
+    """«ادامه» on a chat that stopped because the credit ran out (a top-up continues it by itself; this is for when that did not happen)."""
+    from app import credit_stop, credits
+    await credits.gate(_user(request))
+    try: await repo.get_conversation(conversation_id, _user(request), message_limit=1)
+    except KeyError: raise HTTPException(404, "conversation not found")
+    return {"resumed": await asyncio.to_thread(credit_stop.resume, _user(request), conversation_id)}
+
+
 @router.get("/conversations/{conversation_id}/motion")
 async def conversation_motion(request: Request, conversation_id: str):
     from app import motion_graphic
@@ -1967,7 +1982,7 @@ async def credits_me(request: Request):
     settings = credits.settings()
     return {**state, "enforce": settings["enforce"], "initial_grant": settings["initial_grant"],
             "exhausted": bool(state["tracked"] and not state["unlimited"] and state["balance"] <= 0),
-            "packages": await credits.packages(active_only=True)}
+            "paid": await credits.is_paid(_user(request)), "packages": await credits.packages(active_only=True)}
 
 
 @router.get("/credits/usage")

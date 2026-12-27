@@ -229,3 +229,16 @@ def test_a_films_calls_count_under_its_chat_even_when_they_carry_no_chat_id(db):
     chats = asyncio.run(credits.chat_usage("7"))
     assert [(c["id"], c["credits"], c["calls"]) for c in chats] == [("c9", 3000, 2)]
     assert asyncio.run(credits.conversation_for_project("job9")) == "c9"
+
+
+def test_paid_means_a_purchase_or_an_administrators_top_up(db, monkeypatch):
+    from app import credit_stop
+    back = []
+    monkeypatch.setattr(credit_stop, "resume_user", back.append)
+    assert asyncio.run(credits.is_paid("7")) is False                # only the free starting credit
+    asyncio.run(credits.apply("7", -2_000_000, "usage")); assert back == []
+    asyncio.run(credits.apply("7", 500_000, "admin")); assert back == []          # still below zero
+    assert asyncio.run(credits.is_paid("7")) is True
+    asyncio.run(credits.apply("7", 5_000_000, "purchase")); assert back == ["7"]
+    assert asyncio.run(credits.is_paid("8")) is False
+    asyncio.run(credits.set_unlimited("8", True)); assert asyncio.run(credits.is_paid("8")) is True and back == ["7", "8"]

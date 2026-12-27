@@ -110,7 +110,7 @@ export default function CreditsPage() {
       <div><div className="label">مانده اعتبار</div><div className="num" data-empty={state.exhausted || undefined}>{state.unlimited ? "نامحدود" : fmt(state.balance)}</div></div>
       <div className="cp-stats"><div><b>{short(state.used_total)}</b><span>مصرف‌شده</span></div><div><b>{short(state.granted_total)}</b><span>مجموع دریافتی</span></div></div>
     </section> : <div className="cp-empty">در حال بارگذاری…</div>}
-    {state?.exhausted ? <div className="cp-alert" data-tone="error"><span>اعتبار شما تمام شده است؛ درخواست جدید پذیرفته نمی‌شود. کارهای در حال اجرا تا پایان ادامه می‌یابند.</span></div> : null}
+    {state?.exhausted ? <div className="cp-alert" data-tone="error"><span>اعتبار شما تمام شده است؛ کارها متوقف شده‌اند و بعد از خرید، خودشان از همان‌جا ادامه پیدا می‌کنند.</span></div> : null}
     {banner ? <div className="cp-alert" data-tone={banner.tone} role={banner.tone === "error" ? "alert" : "status"}><span>{banner.text}</span><button aria-label="بستن" onClick={() => setBanner(null)}>×</button></div> : null}
     <nav className="cp-tabs" aria-label="بخش‌های اعتبار">
       {([["buy", "خرید اعتبار"], ["usage", "مصرف"], ["log", "تراکنش‌ها"]] as const).map(([id, label]) => <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}

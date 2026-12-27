@@ -383,8 +383,9 @@ def conversation_busy(conversation: dict, user_key: str, records: list | None = 
 STOPPED_BY_USER = "شما این کار را متوقف کردید. هر وقت خواستید پیام تازه‌ای بفرستید یا بنویسید «ادامه بده» تا از همین‌جا ادامه بدهم."
 
 
-def request_stop(conversation_id: str, user_key: str) -> dict:
-    """Stop everything in flight for this chat: the message being understood, a running project, a motion graphic, a discovery run."""
+def request_stop(conversation_id: str, user_key: str, *, note: str = STOPPED_BY_USER) -> dict:
+    """Stop everything in flight for this chat: the message being understood, a running project, a motion graphic, a discovery run.
+    `note`: what the chat says about it (the person's Stop, or their credit ran out). `ids` in the answer name what was stopped."""
     studio_flags.bump_generation(user_key, conversation_id)
     conversation = run(repo.get_conversation(conversation_id, user_key))
     state = conversation.get("state") or {}
@@ -422,6 +423,7 @@ def request_stop(conversation_id: str, user_key: str) -> dict:
             if run(repo.get_project(project_id, user_key)).get("status") == "running":
                 cancel_project(project_id, user_key)
                 stopped.append("project")
+                stopped_ids["project_id"] = project_id
         except Exception:
             log.warning("stop: the running project could not be canceled", exc_info=True)
     try:
@@ -437,13 +439,13 @@ def request_stop(conversation_id: str, user_key: str) -> dict:
     # The stop is written into the chat, so it is visible for everyone and after a reload: "stopped by you", not a silent halt. Pressing stop twice
     # does not repeat it.
     last = (conversation.get("messages") or [None])[-1]
-    if not (last and last.get("role") == "assistant" and last.get("content") == STOPPED_BY_USER):
+    if not (last and last.get("role") == "assistant" and last.get("content") == note):
         try:
-            _assistant(conversation_id, user_key, STOPPED_BY_USER)
+            _assistant(conversation_id, user_key, note)
         except Exception:
             log.warning("stop: the note could not be written", exc_info=True)
     _emit(conversation_id, "message.stopped", stopped=stopped, **stopped_ids)       # the ids make the cards and the composer re-read their state now
-    return {"stopped": stopped}
+    return {"stopped": stopped, "ids": stopped_ids}
 
 
 def _assistant(conversation_id: str, user_key: str, content: str, attachments: list[str] | None = None) -> None:

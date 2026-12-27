@@ -220,3 +220,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .trash-btn { color: var(--text-3); }
 .trash-btn:hover:not(:disabled), .trash-btn:focus-visible { color: var(--error); background: var(--error-soft); }
 .notice[data-tone="error"] { white-space: pre-line; }
+
+.paywall-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: color-mix(in srgb, #d9a21b 16%, transparent); color: #b98207; }
+.paid-tag { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 8px; padding: 1px 7px; border-radius: 99px; font-style: normal; font-size: 10.5px; font-weight: 500; vertical-align: middle; background: color-mix(in srgb, #d9a21b 16%, transparent); color: #a87505; }
+.credit-stop h3 { display: flex; align-items: center; gap: 8px; }
+.paywall { padding-block-start: var(--space-4); }

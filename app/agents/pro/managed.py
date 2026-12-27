@@ -847,11 +847,13 @@ class Run:
             await repo.add_message(self.cid, self.user, "assistant", self.note, agent_mode="pro")
         self.state["closed"] = True
         left: list = []
+        extra: dict = {}
         def close(data: dict) -> dict:
             state = dict(data.get("pro") or {})
             left[:] = state.pop("inbox", None) or []
+            if status == "stopped" and left: extra["late"] = list(left)       # a run stopped for credit gives them to the agent when it continues
             state.update(session_id=self.state.get("session_id"), stop_reason=self.state.get("stop_reason"), elevenlabs_credits=int(self.state.get("eleven_credits") or 0), phase="done")
-            return {"pro": state, "managed": dict(self.state), **({"error": error[:500]} if error else {})}
+            return {"pro": state, "managed": dict(self.state), **extra, **({"error": error[:500]} if error else {})}
         state = (await store.update(self.rid, self.user, status=status, patch=close))["data"]["pro"]
         text = {"completed": "EditorGPT Pro کار را تمام کرد.", "stopped": "EditorGPT Pro متوقف شد؛ پیام بعدی از همین‌جا ادامه می‌دهد.",
                 "failed": "اجرای EditorGPT Pro کامل نشد."}[status]

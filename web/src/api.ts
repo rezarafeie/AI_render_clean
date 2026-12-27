@@ -214,6 +214,8 @@ export interface StudioConversation {
   agent_runs?: StudioAgentRun[];
   /** Credits the whole chat used (the agent, Lite / Medium and every engine it started), from the credit ledger. */
   credits_used?: number;
+  /** The work stopped because the credit ran out; it continues after a top-up. */
+  credit_stop?: boolean;
   /** Present when only the newest messages were asked for: whether older ones exist and the event sequence their history starts after. */
   messages_has_more?: boolean; events_from?: number;
 }
@@ -1667,6 +1669,7 @@ export const api = {
   async editLocalizeCaptions(id: string, ops: TimelineOp[]): Promise<void> {
     await j(await authFetch(`${BASE}/studio/projects/${id}/localize-captions`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ ops }) }));
   },
+  async creditResume(id: string): Promise<{ resumed: boolean }> { return j(await authFetch(`${BASE}/studio/conversations/${id}/credit-resume`, { method: "POST" })); },
   async stopConversation(id: string): Promise<{ stopped: string[] }> { return j(await authFetch(`${BASE}/studio/conversations/${id}/stop`, { method: "POST" })); },
   async motionView(id: string): Promise<MotionGraphic> { return j(await authFetch(`${BASE}/studio/motion/${id}`)); },
   async motionRetry(id: string): Promise<void> { await j(await authFetch(`${BASE}/studio/motion/${id}/retry`, { method: "POST" })); },
@@ -1763,7 +1766,7 @@ export const api = {
 };
 
 export type CreditPackage = { id: string; title: string; credits: number; price: number; currency: string; active: boolean; sort: number };
-export type CreditsState = { user_id: string; balance: number; used_total: number; granted_total: number; unlimited: boolean; tracked: boolean; enforce: boolean; initial_grant: number; exhausted: boolean; packages: CreditPackage[] };
+export type CreditsState = { user_id: string; balance: number; used_total: number; granted_total: number; unlimited: boolean; tracked: boolean; enforce: boolean; initial_grant: number; exhausted: boolean; paid?: boolean; packages: CreditPackage[] };
 export type CreditOrder = { id: string; user_id: string; package_id: string | null; credits: number; price: number; currency: string; status: "pending" | "paid" | "cancelled"; gateway: string | null; created_at: string; paid_at: string | null };
 export type CreditEntry = { id: number; at: string; kind: string; amount: number; balance_after: number; request_id: string | null; route: string | null; model: string | null; conversation_id: string | null; project_id: string | null; project_kind: string | null; input_tokens: number | null; output_tokens: number | null; cache_tokens: number | null; note: string | null; actor: string | null };
 export type CreditGroup = { id: string; title?: string | null; kind?: string | null; credits: number; calls: number; input_tokens: number; output_tokens: number; last_at: string };

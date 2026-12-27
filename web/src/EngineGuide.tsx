@@ -4,6 +4,7 @@ import { api, AgentMode } from "./api";
 import { Icon } from "./components/Icon";
 import { friendlyError } from "./ui";
 import { Composer } from "./studio/Composer";
+import { hasPaid, isPaidEngine, Paywall } from "./components/Paywall";
 
 /* «کدام موتور؟»: a short chat with the engine advisor (Sonnet). It reads the request, shows what it noticed as live steps, asks at most a couple
    of questions with tappable answers, then recommends an engine with a ready prompt; one button starts the real studio chat with that engine. */
@@ -36,6 +37,7 @@ export default function EngineGuide() {
   const [turns, setTurns] = React.useState<Turn[]>([]);
   const [busy, setBusy] = React.useState<"" | "ask" | "start">("");
   const [error, setError] = React.useState("");
+  const [offer, setOffer] = React.useState<AgentMode | null>(null);
   const [thinkStep, setThinkStep] = React.useState(0);
   const end = React.useRef<HTMLDivElement>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -61,6 +63,7 @@ export default function EngineGuide() {
   };
   const start = async (engine: Engine, title: string, content: string) => {
     if (!content.trim() || busy) return;
+    if (isPaidEngine(engine) && !(await hasPaid())) { setOffer(engine as AgentMode); return; }
     setBusy("start"); setError("");
     try {
       const chat = await api.createStudioConversation(title || content.slice(0, 50));
@@ -80,6 +83,7 @@ export default function EngineGuide() {
     placeholder={chatting ? "جواب بده یا جزئیات بیشتری بگو…" : "بگو چه ویدیویی می‌خواهی؛ مثلاً یه ریلز تبلیغاتی ۳۰ ثانیه‌ای برای این محصول: https://…"}/>;
 
   return <main className="eg-guide" dir="rtl" data-chatting={chatting || undefined}>
+    <Paywall engine={offer} onClose={() => setOffer(null)}/>
     {!chatting ? <header className="eg-hero">
       <span className="eg-kicker"><Icon name="spark" size={14}/>مشاور انتخاب موتور</span>
       <h1>کدام موتور برای کار من مناسب است؟</h1>

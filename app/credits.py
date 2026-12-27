@@ -9,7 +9,9 @@ The rates, the weights and the markup are settings (administrator page → «ا�
 
 Rules (decided by the owner):
 * a NEW request is refused when the balance is not above zero (`require`), with a clear Persian message and a buy button;
-* work that is already running is never cut: `charge` always takes the cost, so a balance may dip below zero;
+* work that is running stops at its next step when the balance reaches zero and continues by itself after a top-up (app/credit_stop.py);
+  `charge` always takes the cost, so the step that was under way may leave the balance a little below zero;
+* Pro and Claude are for people who bought credit (`require_paid`); everyone sees them, the others get the purchase message;
 * every new person (and every existing one, on first use) starts with `initial_grant` credits.
 
 All state is in PostgreSQL (credit_accounts / credit_ledger / ...). A balance changes only through one atomic UPDATE ... RETURNING,
@@ -301,7 +303,10 @@ async def apply(user_id: str, amount: int, kind: str, *, fields: dict | None = N
                                     .returning(CreditAccount.balance))).scalar_one()
         db.add(CreditLedger(created_at=now(), user_id=user_id, kind=kind, amount=amount, balance_after=balance, **(fields or {})))
         await db.commit()
-        return int(balance)
+    if amount > 0 and balance > 0:
+        from app import credit_stop
+        credit_stop.resume_user(user_id)                       # chats that stopped for credit go on
+    return int(balance)
 
 
 def charge(record: dict) -> None:
@@ -325,6 +330,9 @@ def charge(record: dict) -> None:
             "input_tokens": record.get("input_tokens"), "output_tokens": record.get("output_tokens"),
             "cache_tokens": (record.get("cache_read_tokens") or 0) + (record.get("cache_write_tokens") or 0) or None}))
         record["credits_balance_after"] = balance
+        if balance <= 0 and not can_work_sync(user_id):
+            from app import credit_stop
+            credit_stop.exhausted(str(user_id), record.get("conversation_id"), record.get("project_id"))
     except Exception:
         log.exception("credit charge failed for request %s", record.get("id"))
 
@@ -346,13 +354,52 @@ async def require(user_id) -> dict:
     return state
 
 
+async def can_work(user_id) -> bool:
+    try:
+        await require(user_id)
+        return True
+    except CreditsExhausted:
+        return False
+
+
+def can_work_sync(user_id) -> bool:
+    return _run(can_work(user_id))
+
+
+PAID_ENGINES = {"pro", "claude"}
+PAID_MESSAGE = "موتورهای Pro و Claude برای مشترکان است. برای استفاده، یک بستهٔ اعتبار بخرید؛ موتور Lite همچنان در دسترس شماست."
+
+
+async def is_paid(user_id) -> bool:
+    """Has this person ever bought credit (online, or added by an administrator)? Unlimited accounts count as paid."""
+    state = await account(str(user_id))
+    if not state["tracked"] or state["unlimited"] or not settings()["enforce"]:
+        return True
+    async with _session() as db:
+        return (await db.execute(select(CreditLedger.id).where(CreditLedger.user_id == str(user_id), CreditLedger.kind.in_(("purchase", "admin")),
+                                                               CreditLedger.amount > 0).limit(1))).first() is not None
+
+
+async def require_paid(user_id, engine: str | None) -> None:
+    """402 when somebody who never bought credit asks for Pro or Claude."""
+    if engine in PAID_ENGINES and not await is_paid(user_id):
+        from fastapi import HTTPException
+        raise HTTPException(402, Detail(code="paid_engine", message=PAID_MESSAGE))
+
+
+class Detail(dict):
+    """An error's detail: an object for the site, and its sentence wherever it is printed as text (Telegram)."""
+    def __str__(self) -> str:
+        return str(self.get("message") or "")
+
+
 def require_sync(user_id) -> dict:
     return _run(require(user_id))
 
 
 def http_error(exc: CreditsExhausted):
     from fastapi import HTTPException
-    return HTTPException(402, {"code": "credits_exhausted", "message": EXHAUSTED_MESSAGE, "balance": exc.balance})
+    return HTTPException(402, Detail(code="credits_exhausted", message=EXHAUSTED_MESSAGE, balance=exc.balance))
 
 
 async def gate(user_id) -> None:
@@ -671,4 +718,7 @@ async def set_unlimited(user_id: str, value: bool) -> dict:
         await _ensure(db, str(user_id))
         await db.execute(update(CreditAccount).where(CreditAccount.user_id == str(user_id)).values(unlimited=bool(value), updated_at=now()))
         await db.commit()
+    if value:
+        from app import credit_stop
+        credit_stop.resume_user(str(user_id))
     return await account(str(user_id))
