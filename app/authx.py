@@ -315,7 +315,7 @@ async def send_signup_code(email: str, phone: str, name: str, ip: str) -> dict:
     return {"ok": True, "otp": "email", "sentTo": pe["email"], "existing": existing is not None}
 
 
-async def signup_with_code(email: str, phone: str, name: str, code: str) -> dict:
+async def signup_with_code(email: str, phone: str, name: str, code: str, meta: Optional[dict] = None) -> dict:
     _need_db()
     pe = core.parse_id(email)
     pp = core.parse_id(phone)
@@ -344,7 +344,12 @@ async def signup_with_code(email: str, phone: str, name: str, code: str) -> dict
         )
         session.add(row)
         await session.flush()
-        return await _issue_session(session, row)
+        report = {"source": "otp", "user_id": row.id, "name": row.name, "email": row.email, "phone": row.phone,
+                  "email_verified": row.email_verified, "phone_verified": row.phone_verified, **(meta or {})}
+        result = await _issue_session(session, row)
+    from . import signup_alert
+    signup_alert.fire(**report)
+    return result
 
 
 # ---------------------------------------------------------------------------------------------- profile

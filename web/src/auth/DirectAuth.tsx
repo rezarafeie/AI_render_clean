@@ -1,3 +1,4 @@
+import { currentLang } from "../i18n/lang";
 import React from "react";
 import { Icon } from "../components/Icon";
 import { IdField } from "./IdField";
@@ -86,7 +87,7 @@ export function DirectAuth({ onDone, autoFocus = true }: { onDone: () => void; a
     : { t: purpose === "login" && info?.name ? `خوش آمدی، ${info.name}` : "کد تأیید", s: null };
   const change = <button type="button" className="dx-link" onClick={() => go("id")}>تغییر</button>;
 
-  return <div className="dx" dir="rtl" lang="fa" data-no-translate>
+  return <div className="dx" dir={currentLang() === "fa" ? "rtl" : "ltr"} lang={currentLang()}>
     {step !== "id" ? <button type="button" className="dx-back" onClick={back} aria-label="بازگشت"><Icon name="chevron" size={18}/></button> : null}
     <header className="dx-head">
       <span className="dx-logo" aria-hidden="true"><Icon name="spark" size={24}/></span>

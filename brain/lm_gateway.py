@@ -119,6 +119,22 @@ def direct_mode():
     return bool(store.records("settings").get("global", {}).get("direct_mode"))
 
 
+def pin_for(*keys):
+    """The provider a conversation / job / run id was pinned to by the operator (router settings global.provider_pins), or None."""
+    pins = store.records("settings").get("global", {}).get("provider_pins") or {}
+    if not pins:
+        return None
+    for key in keys:
+        if key and pins.get(str(key)):
+            return str(pins[str(key)])
+    return None
+
+
+def pinned_provider():
+    """The provider the current call's conversation (or job) was pinned to, or None."""
+    return pin_for(conversation_context.get(), job_context.get())
+
+
 def configured():
     if direct_mode():
         from . import lm_direct
@@ -397,7 +413,7 @@ def _direct_fallback(route, endpoint, messages, cfg, candidates, tokens, extra, 
     return response, record
 
 
-def _complete_direct(route, endpoint, messages, cfg, candidates, tokens, extra, validate, started):
+def _complete_direct(route, endpoint, messages, cfg, candidates, tokens, extra, validate, started, only=None):
     """Direct mode: the gateway is not called. Chat goes through the providers' own APIs in priority order (the route's models decide which model each
     provider gets); images and embeddings through the first provider that has a key and the model."""
     from . import lm_direct
@@ -408,7 +424,7 @@ def _complete_direct(route, endpoint, messages, cfg, candidates, tokens, extra, 
             policy = call_policy.get() or {}
             found = lm_direct.try_fallback(messages, candidates=list(candidates), tokens=limit, temperature=cfg["temperature"],
                                            timeout=cfg["timeout"], extra=extra, attempts=attempts, validate=validate,
-                                           only=policy.get("providers") or cfg.get("providers") or None, cap=None if policy.get("timeout") else 120)
+                                           only=only or policy.get("providers") or cfg.get("providers") or None, cap=None if policy.get("timeout") else 120)
             if not found:
                 last = next((a for a in reversed(attempts) if a.get("error")), {})
                 raise GatewayError("Direct mode: no provider answered" + (f" ({last.get('model')}: {str(last.get('error'))[:160]})" if last else " (none has a key)"), 502)
@@ -453,6 +469,9 @@ def complete(route, messages, *, required=None, tokens=None, extra=None, endpoin
     is_media=endpoint in {'image','speech','video'}
     if is_media or not cfg["automatic_fallback"] or endpoint == "embeddings": candidates = candidates[:1]
     started = time.monotonic(); attempts = []; error = None; response = hdr = None
+    pin = pinned_provider() if endpoint == "chat" else None
+    if pin:
+        return _complete_direct(route, endpoint, messages, cfg, candidates, tokens, extra, validate_response, started, only=[pin])
     if direct_mode():
         return _complete_direct(route, endpoint, messages, cfg, candidates, tokens, extra, validate_response, started)
     # One bounded retry owner. The upstream gateway's own fallback is observed, never recursively replayed.
@@ -535,7 +554,8 @@ def stream_chat(route, messages, model_override=None, probe=False, *, tokens=Non
     if not cfg["enabled"] or not gateway_settings()["enabled"]: raise GatewayError("Route disabled", 503)
     candidates = [model_override] if model_override else cfg["models"]
     emitted = False; error = None
-    if (cfg["streaming"] or probe) and not direct_mode():
+    pin = pinned_provider()
+    if (cfg["streaming"] or probe) and not direct_mode() and not pin:
         try:
             for piece in _lm_stream(route, messages, model_override, probe, tokens=tokens, timeout_seconds=timeout_seconds):
                 emitted = True
@@ -552,7 +572,7 @@ def stream_chat(route, messages, model_override=None, probe=False, *, tokens=Non
         budget = min(300, max(1, timeout_seconds)) if timeout_seconds is not None else 120
         for piece in lm_direct.stream_fallback(messages, candidates=list(candidates), tokens=min(max((tokens or 0) * 3, 1500), cfg["max_tokens"]),
                                                temperature=cfg["temperature"], timeout=budget,
-                                               only=(call_policy.get() or {}).get("providers") or cfg.get("providers") or None):
+                                               only=([pin] if pin else None) or (call_policy.get() or {}).get("providers") or cfg.get("providers") or None):
             text.append(piece)
             yield piece
     except lm_direct.DirectError:

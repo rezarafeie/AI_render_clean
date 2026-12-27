@@ -1,4 +1,6 @@
 import React from "react";
+import { useAuthenticatedMediaUrl } from "../AuthenticatedMedia";
+import { MediaStrip } from "./MediaStrip";
 import { Icon } from "../components/Icon";
 import { clock, faNumber, formatDuration } from "../format";
 import { useFa } from "./locale";
@@ -100,6 +102,21 @@ function StepImage({ attachmentId }: { attachmentId: string }) {
   </>;
 }
 
+/** A voice, clip or picture the agent made in a step, playable on its row. */
+function StepPreview({ id, kind }: { id: string; kind: string }) {
+  const { conversationId } = useParams();
+  if (!conversationId) return null;
+  if (kind === "image") return <StepImage attachmentId={id}/>;
+  const src = api.studioAttachmentUrl(conversationId, id);
+  if (kind === "video") return <StepClip src={src}/>;
+  return <div className="act-audio"><React.Suspense fallback={null}><NarrationAudio src={src} title="صدای ساخته‌شده"/></React.Suspense></div>;
+}
+
+function StepClip({ src }: { src: string }) {
+  const url = useAuthenticatedMediaUrl(src);
+  return url ? <video src={url} controls playsInline preload="metadata" style={{ maxHeight: 260, maxWidth: "100%", borderRadius: 10 }}/> : null;
+}
+
 function StepRow({ step, retryHref, onOpenEditor }: { step: ActivityStep; retryHref?: string; onOpenEditor?: () => void }) {
   const fa = useFa();
   const details = stepDetails(step);
@@ -110,22 +127,29 @@ function StepRow({ step, retryHref, onOpenEditor }: { step: ActivityStep; retryH
   const active = step.status === "active";
   const icon = <Icon name={failed ? "alert" : toolIcon(step.tool, step.stage)} size={14}/>;
   const thinking = active && step.events[step.events.length - 1]?.data.thinking === true;
+  // A percent only for work that is really measured: one fixed number that never moves (a stage estimate) is no progress, so such a step shows
+  // only its live timer. Steps built from events need at least two different values; others (the film log) carry a step-own progress or none.
+  const seen = new Set(step.events.map(event => event.data.progress).filter(value => typeof value === "number"));
+  const percent = typeof step.progress === "number" && (step.events.length === 0 || seen.size >= 2) ? step.progress : undefined;
   const label = <>
     <span className="act-icon" data-status={step.status}>{icon}</span>
     <span className={`act-label${active ? " is-active" : ""}`}><span className={active ? "act-shimmer" : undefined}>{step.label}</span></span>
     {details ? <Icon name="chevronDown" size={14} className={`act-chevron${open ? " is-open" : ""}`}/> : null}
   </>;
   const image = [...step.events].reverse().find(event => typeof event.data.image === "string")?.data.image as string | undefined;
+  const previews = step.events.flatMap(event => Array.isArray(event.data.previews) ? event.data.previews as { id: string; kind: string }[] : []).filter((item, i, all) => all.findIndex(other => other.id === item.id) === i);
   return <li className="act-step" data-status={step.status}>
     {details
       ? <button type="button" className="act-row" onClick={() => setOpen(value => !value)} aria-expanded={open}>{label}</button>
       : <div className="act-row">{label}</div>}
     {image ? <div className="act-thumb-row" style={{ marginInlineStart: 28, marginTop: 4 }}><StepImage attachmentId={image}/></div> : null}
+    {previews.length ? <div className="act-previews" style={{ marginInlineStart: 28, marginTop: 4, display: "grid", gap: 6 }}>{previews.map(item => <StepPreview key={item.id} id={item.id} kind={item.kind}/>)}</div> : null}
+    {step.media?.length ? <div className="act-media-row"><MediaStrip items={step.media} label={step.label}/></div> : null}
     {step.audioSrc ? <div className="act-audio"><React.Suspense fallback={null}><NarrationAudio src={step.audioSrc}/></React.Suspense></div> : null}
     {failed ? <div className="act-failure" role="alert"><p dir="auto" className="bidi wrap-safe">{friendlyFailure(step.notes[step.notes.length - 1])}</p></div> : null}
-    {active && typeof step.progress === "number" ? <div className="meter act-meter" style={{ ["--value" as string]: `${step.progress}%` }} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={step.progress} aria-label={step.label}><span/></div> : null}
+    {active && typeof percent === "number" ? <div className="meter act-meter" style={{ ["--value" as string]: `${percent}%` }} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label={step.label}><span/></div> : null}
     {active ? <div className="act-timing">
-      {typeof step.progress === "number" ? <span className="act-pct" dir="ltr">{fa ? `${faNumber(step.progress)}٪` : `${step.progress}%`}</span> : null}
+      {typeof percent === "number" ? <span className="act-pct" dir="ltr">{fa ? `${faNumber(percent)}٪` : `${percent}%`}</span> : null}
       <Elapsed since={step.startedAt}/>
     </div> : null}
     {active && !open && details?.notes.length && details.notes[details.notes.length - 1] !== step.label ? <div className="act-details"><p dir="auto" className="bidi wrap-safe">{details.notes[details.notes.length - 1]}</p></div> : null}
@@ -152,11 +176,19 @@ export function ActivityBlock({ steps, live, retryHref, onOpenEditor, initiallyE
   // Finished with a single step: just show it. Otherwise show the current step(s) and collapse history.
   const visible = expanded || (!live && !failed && history.length === steps.length && steps.length === 1) ? steps : current.length ? current : live ? history.slice(-1) : [];
   const canCollapse = steps.length > 1 && (expanded || visible.length < steps.length || history.length > 1);
+  // The frames the work has built so far stay in the chat as one carousel even after their step folded into the summary (or a later step took over).
+  let shown: { assets: PreparedAsset[]; projectId?: string } | null = null;
+  for (let i = steps.length - 1; i >= 0 && !shown; i--) {
+    if (visible.includes(steps[i])) continue;
+    const found = stepDetails(steps[i]);
+    if (found && found.assets.some(asset => asset.kind === "image" && asset.group)) shown = { assets: found.assets.filter(asset => asset.kind === "image"), projectId: found.projectId };
+  }
   return <section className="act" aria-label="Activity">
     {canCollapse ? <button type="button" className="act-summary" onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>
       <Icon name="check" size={14}/><span>{summary}</span><Icon name="chevronDown" size={14} className={`act-chevron${expanded ? " is-open" : ""}`}/>
     </button> : null}
     <ul className="act-list">{visible.map(step => <StepRow key={step.key} step={step} retryHref={retryHref} onOpenEditor={onOpenEditor}/>)}</ul>
+    {shown ? <Assets assets={shown.assets} projectId={shown.projectId}/> : null}
   </section>;
 }
 

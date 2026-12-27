@@ -53,13 +53,53 @@ def relay_configured() -> bool:
     return bool(os.environ.get("SOCIAL_RELAY_URL") and len(os.environ.get("SOCIAL_RELAY_SECRET", "")) >= 32)
 
 
-def _relay_fetch(url: str, directory: Path) -> Path:
-    """Ask the Vercel relay (outside the blocked network, deploy/social-relay) to download the video and stream it back."""
+_SHORTCODE = re.compile(r"/(?:p|reels?|tv)/([A-Za-z0-9_-]{5,40})")
+BOXAPI_URL = "https://boxapi.ir/api/instagram/media/get_info_by_shortcode"
+
+
+def _boxapi_video(url: str) -> str:
+    """The direct CDN link of an Instagram post/reel through the BoxAPI data API (BOXAPI_TOKEN); "" when it has none.
+    Raises ``CreativeUnavailable`` only for an answer that settles the matter (a picture post, a video that is too long)."""
+    token = os.environ.get("BOXAPI_TOKEN", "")
+    host = (urlsplit(url).hostname or "").lower().removeprefix("www.").removeprefix("m.")
+    found = _SHORTCODE.search(urlsplit(url).path or "")
+    if not token or not found or not (host == "instagram.com" or host.endswith(".instagram.com")):
+        return ""
+    import httpx
+    try:
+        response = httpx.post(BOXAPI_URL, json={"shortcode": found.group(1)}, headers={"Authorization": "Bearer " + token},
+                              timeout=httpx.Timeout(60.0, connect=15.0))
+        payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.info("boxapi unreachable: %s", type(exc).__name__)
+        return ""
+    items = (((payload.get("response") or {}).get("body") or {}).get("items") or []) if isinstance(payload, dict) else []
+    if response.status_code != 200 or not items:
+        message = str(((payload.get("data") or {}) if isinstance(payload.get("data"), dict) else {}).get("message") or "")[:160]
+        log.info("boxapi gave no media for %s: %s %s", found.group(1), response.status_code, message)
+        return ""
+    item = items[0]
+    if item.get("media_type") == 8:                         # a carousel: its first video, if any
+        item = next((c for c in item.get("carousel_media") or [] if c.get("video_versions")), item)
+    versions = [v for v in item.get("video_versions") or [] if isinstance(v, dict) and str(v.get("url", "")).startswith("https://")]
+    if not versions:
+        raise CreativeUnavailable("این پست اینستاگرام ویدیو ندارد (عکس است). لینک یک ریلز یا پست ویدیویی بفرستید یا فایل را آپلود کنید.")
+    duration = float(item.get("video_duration") or 0)
+    if duration > MAX_SECONDS:
+        raise CreativeUnavailable(download_failure_reason("does not pass filter"))
+    versions.sort(key=lambda v: (int(v.get("height") or 0), -int(v.get("bandwidth") or 0)))
+    best = next((v for v in versions if int(v.get("height") or 0) >= 640), versions[-1])
+    return str(best["url"])
+
+
+def _relay_fetch(url: str, directory: Path, mode: str = "video") -> Path:
+    """Ask the Vercel relay (outside the blocked network, deploy/social-relay) to download the video and stream it back.
+    ``mode="media"`` hands it a direct Instagram CDN link (from the data API) instead of a post link."""
     import httpx
     directory.mkdir(parents=True, exist_ok=True)
     limit = 80 * 1024 * 1024
     try:
-        with httpx.stream("POST", os.environ["SOCIAL_RELAY_URL"], json={"url": url}, headers={"x-relay-secret": os.environ["SOCIAL_RELAY_SECRET"]},
+        with httpx.stream("POST", os.environ["SOCIAL_RELAY_URL"], json={"url": url, "mode": mode}, headers={"x-relay-secret": os.environ["SOCIAL_RELAY_SECRET"]},
                           timeout=httpx.Timeout(290.0, connect=20.0)) as response:
             if response.status_code != 200:
                 body = response.read().decode("utf-8", "replace")[:600]
@@ -88,6 +128,12 @@ def fetch(url: str, directory: Path) -> Path:
     if not is_reference_link(url):
         raise CreativeUnavailable("این لینک از شبکه‌های پشتیبانی‌شده برای رفرنس نیست.")
     if relay_configured():
+        media = _boxapi_video(url)
+        if media:
+            try:
+                return _relay_fetch(media, directory, mode="media")
+            except CreativeUnavailable as exc:
+                log.info("boxapi media download failed, trying the post link: %s", exc)
         return _relay_fetch(url, directory)
     try:
         import yt_dlp  # optional dependency
@@ -272,7 +318,13 @@ def review_frames(path: Path, duration: float, cuts: list[float], work: Path, de
     def one(chunk):
         first, group, group_rows = chunk
         try:
-            return (describe_frames or _describe_frames)(_frame_sheet(group, group_rows, first, work))
+            from app.studio_activity import describe as described_as
+        except Exception:
+            from contextlib import nullcontext
+            described_as = lambda *_: nullcontext()
+        try:
+            with described_as("reference_frame_review", f"دارم فریم‌های {first + 1} تا {first + len(group)} از {len(frames)} رفرنس را بررسی می‌کنم: متن روی تصویر، چیدمان و تغییر هر نما."):
+                return (describe_frames or _describe_frames)(_frame_sheet(group, group_rows, first, work))
         except Exception as exc:
             log.warning("frame review sheet failed: %s", exc)
             return {}
@@ -425,11 +477,22 @@ def _describe(sheet: Path, profile: ReferenceProfile) -> dict:
     raise last or ValueError("vision unavailable")
 
 
-def analyze(source: str | Path, directory: Path, *, describe=None, describe_frames=None, table_dir: Path | None = None) -> ReferenceProfile:
-    """The one call the application makes: a link or a file in, a profile out (never an exception, never a made-up style)."""
+def analyze(source: str | Path, directory: Path, *, describe=None, describe_frames=None, table_dir: Path | None = None, steps=None) -> ReferenceProfile:
+    """The one call the application makes: a link or a file in, a profile out (never an exception, never a made-up style).
+    ``steps(event, detail)`` hears the download of a link as its own step: ("download", None), ("downloaded", path), ("download_failed", reason)."""
     label = str(source)
+    tell = steps or (lambda *_: None)
     try:
-        path = Path(source) if not str(source).startswith(("http://", "https://")) else fetch(str(source), directory)
+        if str(source).startswith(("http://", "https://")):
+            tell("download", None)
+            try:
+                path = fetch(str(source), directory)
+            except CreativeUnavailable as exc:
+                tell("download_failed", str(exc))
+                raise
+            tell("downloaded", path)
+        else:
+            path = Path(source)
         if not path.is_file():
             return unavailable(label, "فایل رفرنس پیدا نشد.")
         return analyze_video(path, source=label if label.startswith("http") else path.name, describe=describe,

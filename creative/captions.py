@@ -13,6 +13,13 @@ import re
 
 ENABLED = os.environ.get("MOTION_CAPTIONS", "1") != "0"
 _BREAK = re.compile(r"[.؟?!،,:;…]$")
+# The voice reads a vowelled copy of the script (pronounce.prepare adds َ ُ ِ ّ … where a word is ambiguous); on screen those marks break the
+# letters of most Persian display fonts («لُقمه», «خِیار» 2026-12-16), so the caption shows the plain word.
+_MARKS = re.compile("[\u064B-\u065F\u0670\u06D6-\u06ED]")
+
+
+def plain(word: str) -> str:
+    return _MARKS.sub("", str(word or ""))
 
 
 def phrases(cues: list[dict], max_words: int = 5, pause: float = 0.7) -> list[list[dict]]:
@@ -71,7 +78,7 @@ def _family(font: str) -> str:
 
 def layer(scene, n: int, palette, width: int = 1080, height: int = 1920, *, style: str = "plate", font: str = "Ray", display_font: str = "") -> tuple[str, str, str] | None:
     """(html, css, js) for scene n, or None when the scene has no word times. The js uses T (the scene start) and D (its length), like the designers' code."""
-    cues = [c for c in (getattr(scene, "cues", None) or []) if isinstance(c, dict) and c.get("word")]
+    cues = [{**c, "word": plain(c["word"])} for c in (getattr(scene, "cues", None) or []) if isinstance(c, dict) and plain(c.get("word"))]
     if not ENABLED or not cues:
         return None
     style = style if style in STYLES else "plate"
@@ -96,9 +103,8 @@ def layer(scene, n: int, palette, width: int = 1080, height: int = 1920, *, styl
         look = (f".cap-p{{color:{accent};font:900 {int(base * 1.65)}px/1.2 '{title}';text-shadow:0 0 26px {_rgba(bg, .85)},0 5px 0 {_rgba(bg, .8)}}}")
     elif style == "outline":
         look = (f".cap-p{{color:{ink};font:900 {int(base * 1.08)}px/1.5 '{title}';-webkit-text-stroke:11px {bg};paint-order:stroke fill;text-shadow:0 6px 18px {_rgba(bg, .6)}}}")
-    else:                                              # minimal
-        look = (f".cap-p{{color:{ink};font:600 {int(base * .72)}px/1.7 '{body}';letter-spacing:.02em;padding-bottom:18px}}"
-                f".cap-line{{position:absolute;right:0;bottom:6px;height:5px;width:100%;background:{accent};border-radius:3px;transform-origin:right center;transform:scaleX(0)}}")
+    else:                                              # minimal: plain words, no box and no moving line (the line under them read as noise, 2026-12-16)
+        look = (f".cap-p{{color:{ink};font:700 {int(base * .92)}px/1.6 '{body}';text-shadow:0 0 18px {_rgba(bg, .95)},0 2px 0 {_rgba(bg, .9)},0 0 4px {_rgba(bg, .9)}}}")
     css = zone + look
     parts, js = [], []
     for k, group in enumerate(groups, 1):
@@ -107,13 +113,10 @@ def layer(scene, n: int, palette, width: int = 1080, height: int = 1920, *, styl
         end = min((following - 0.04) if following is not None else group[-1]["t"] + 0.95, length - 0.25)
         end = max(end, start + 0.4)
         words = "".join(f'<span class="cap-w" id="s{n}-cw{k}-{j}">{html_lib.escape(w["word"])}</span>' for j, w in enumerate(group, 1))
-        line = f'<i class="cap-line" id="s{n}-cl{k}"></i>' if style == "minimal" else ""
-        parts.append(f'<div class="cap-p" id="s{n}-cp{k}">{words}{line}</div>')
+        parts.append(f'<div class="cap-p" id="s{n}-cp{k}">{words}</div>')
         enter = {"pop": "{opacity:0, scale:0.55}, {opacity:1, scale:1, duration:0.16, ease:\"back.out(2.6)\"}",
                  "bar": "{opacity:0, x:80}, {opacity:1, x:0, duration:0.24, ease:\"power3.out\"}"}.get(style, "{opacity:0, y:26, scale:0.94}, {opacity:1, y:0, scale:1, duration:0.2, ease:\"power3.out\"}")
         js.append(f'tl.fromTo("#s{n}-cp{k}", {enter}, T + {max(0.0, start - 0.06):.2f});')
-        if style == "minimal":
-            js.append(f'tl.to("#s{n}-cl{k}", {{scaleX:1, duration:{max(0.3, end - start):.2f}, ease:"none"}}, T + {max(0.0, start):.2f});')
         for j, word in enumerate(group, 1):
             at = max(0.0, word["t"])
             nxt = group[j]["t"] if j < len(group) else end

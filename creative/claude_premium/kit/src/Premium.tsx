@@ -4,6 +4,7 @@ import data from './data.json';
 import {CAP_Y, CREAM, D, FACE_TARGET_Y, FPS, GOLD, H, P, SERIF, SRC_H, SRC_W, STYLE, W, BASE_Z, behindGlow, behindStyle, behindSub, clamp, eio, eo, fa, fit, goldText, prog} from './tokens';
 import {Glass, Icon} from './gfx';
 import {GRAPHICS as WRITTEN} from './graphics';
+import {CtaEnding, LogoEnding, type CtaData, type Theme} from './Endings';
 
 /* The fixed engine of the premium full-frame talking edit («تدوین صحبتی پریمیوم»): ONE full 1080x1920 frame, a virtual camera on the speaker,
    two-tier motion captions, glass cards, text that passes BEHIND the speaker, a graded look. Everything per video comes from data.json
@@ -26,7 +27,7 @@ const events = (D_.events ?? []) as number[];
 const end = D_.end as {s: number; name: string; tag: string} | null;
 const TOTAL = D_.total as number;
 // the person's name (a glass pill at the bottom all along) and logo (in the pill, then the ending after the last word): absent when no brand was given
-const BRAND = (D_.brand ?? null) as {name: string; title: string; logo: string; dark: boolean; at: number} | null;
+const BRAND = (D_.brand ?? null) as {name: string; title: string; logo: string; dark: boolean; at: number; motion?: string; wordmark?: boolean} | null;
 const LOWER_END = BRAND && (BRAND.name || BRAND.title || BRAND.logo) ? 1772 : 1850;
 const props = (D_.props ?? []) as {s: number; e: number; name: string; zone: string}[];
 const GRAPHICS = WRITTEN as Record<string, React.FC<any>>;
@@ -43,9 +44,10 @@ const useSpAt = (at: number, damping = 14, mass = 0.8, stiffness = 140) => {
 
 /* ========== font faces ========== */
 const face = (weight: number, file: string) => `@font-face{font-family:'Playfair Display';font-weight:${weight};font-style:italic;font-display:block;src:url('${staticFile('fonts/' + file)}') format('woff2');}`;
+const CHOSEN_FACES: string[] = ((STYLE.font && STYLE.font.faces) || []).map((x: any) => `@font-face{font-family:'${D}';src:url('${staticFile(x.file)}');font-weight:${x.weight};font-display:block;}`);
 const Fonts: React.FC = () => (
 	<style>
-		{[`@font-face{font-family:'Doran';src:url('${staticFile('fonts/doran.ttf')}') format('truetype');font-weight:100 900;font-display:block;}`, face(800, 'playfair-display-latin-800-italic.woff2'), face(900, 'playfair-display-latin-900-italic.woff2')].join('\n')}
+		{[...(CHOSEN_FACES.length ? CHOSEN_FACES : [`@font-face{font-family:'Doran';src:url('${staticFile('fonts/doran.ttf')}') format('truetype');font-weight:100 900;font-display:block;}`]), face(800, 'playfair-display-latin-800-italic.woff2'), face(900, 'playfair-display-latin-900-italic.woff2')].join('\n')}
 	</style>
 );
 
@@ -439,30 +441,82 @@ const Captions: React.FC = () => {
 };
 
 /** a graphic written for this video, drawn inside its zone (never on the head) */
+/* A written graphic that is wider or taller than its zone (a chip row past the card's edge, a text under the name pill) used to be CUT at the zone's edge. It is
+   now measured once, at its settled moment, in an invisible copy, and the whole graphic is scaled down just enough to fit: the same scale on every frame. */
+const SETTLED = 0.35;                                     // seconds before the end of its time: everything has arrived
+const fitScale = (host: HTMLElement | null, w: number, h: number): number => {
+	if (!host) return 1;
+	const box = host.getBoundingClientRect();
+	let left = Infinity, right = -Infinity, bottom = -Infinity;
+	host.querySelectorAll<HTMLElement>('*').forEach((el) => {
+		const r = el.getBoundingClientRect();
+		if (r.width < 2 || r.height < 2 || r.width > w * 1.6 || r.height > h * 1.6) return;      // glows and backdrops are decoration, not content
+		let text = false;
+		for (const n of Array.from(el.childNodes)) { if (n.nodeType === 3 && (n.nodeValue || '').trim()) { text = true; break; } }
+		if (!text && !['svg', 'IMG', 'VIDEO'].includes(el.tagName.toUpperCase()) && el.getAttribute('data-fit') !== '1') return;
+		left = Math.min(left, r.left - box.left); right = Math.max(right, r.right - box.left); bottom = Math.max(bottom, r.bottom - box.top);
+	});
+	if (!isFinite(left)) return 1;
+	const half = Math.max(Math.abs(left - w / 2), Math.abs(right - w / 2));
+	const sx = half > w / 2 ? (w / 2) / half : 1;
+	const sy = bottom > h ? h / bottom : 1;
+	return Math.max(0.55, Math.min(1, sx, sy));
+};
+
 const PropView: React.FC<{p: {s: number; e: number; name: string; zone: string}}> = ({p}) => {
 	const G = GRAPHICS[p.name];
 	const mid = p.s + (p.e - p.s) / 2;
 	let rect = zoneRect(p.zone, mid);
 	if (!usable(rect)) rect = zoneRect('lower', mid);
 	const t = useTime();
+	const f = useCurrentFrame();
 	const fade = Math.min(prog(t, 0, 0.18), 1 - prog(t, p.e - p.s - 0.25, 0.25, eio));
+	const meter = React.useRef<HTMLDivElement>(null);
+	const [scale, setScale] = React.useState(1);
+	const settled = Math.max(1, Math.round((p.e - p.s - SETTLED) * FPS));
+	React.useLayoutEffect(() => {
+		const next = fitScale(meter.current, rect.w, rect.h);
+		setScale((old) => (Math.abs(old - next) > 0.001 ? next : old));
+	});
 	if (!G || !usable(rect)) return null;
 	const k = (i: number) => (KW[String(i)] ?? p.s) - p.s;
 	return (
 		<div style={{position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, opacity: fade, overflow: STYLE.dense === true ? 'hidden' : undefined}}>
-			<G k={k} dur={p.e - p.s} w={rect.w} h={rect.h} />
+			<div ref={meter} style={{position: 'absolute', left: 0, top: 0, width: rect.w, height: rect.h, visibility: 'hidden', pointerEvents: 'none'}}>
+				<Sequence from={f - settled} durationInFrames={Math.max(1, settled + 2)}><G k={k} dur={p.e - p.s} w={rect.w} h={rect.h} /></Sequence>
+			</div>
+			<div style={{width: rect.w, height: rect.h, transform: scale < 1 ? `scale(${scale})` : undefined, transformOrigin: 'top center'}}>
+				<G k={k} dur={p.e - p.s} w={rect.w} h={rect.h} />
+			</div>
 		</div>
 	);
 };
 
 /* ========== main ========== */
+/* Persian text is never tracked out (letter-spacing breaks the joining of the letters: «باگ» became «ب ا گ») and is always set in Doran: the written graphics
+   are model code, so this is enforced on the finished DOM of every frame instead of trusted. */
+const ARABIC = /[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const fixPersianText = (root: HTMLElement | null) => {
+	if (!root) return;
+	root.querySelectorAll<HTMLElement>('*').forEach((el) => {
+		let own = false;
+		for (const n of Array.from(el.childNodes)) {
+			if (n.nodeType === 3 && ARABIC.test(n.nodeValue || '')) { own = true; break; }
+		}
+		if (!own) return;
+		el.style.letterSpacing = 'normal';
+		el.style.fontFamily = `${D}, sans-serif`;
+	});
+};
+
 export const Premium: React.FC = () => {
 	const f = useCurrentFrame();
 	const t = f / FPS;
+	React.useLayoutEffect(() => { fixPersianText(document.body); });
 	const [h] = React.useState(() => delayRender('fonts'));
 	React.useEffect(() => {
 		const id = setTimeout(() => {
-			Promise.all([800, 700, 500, 300].map((w) => document.fonts.load(`${w} 60px Doran`, 'سلام')))
+			Promise.all([800, 700, 500, 300].map((w) => document.fonts.load(`${w} 60px ${D}`, 'سلام')))
 				.then(() => document.fonts.load('italic 900 60px "Playfair Display"', 'OVERVIEW'))
 				.then(() => document.fonts.ready)
 				.then(() => continueRender(h));
@@ -497,7 +551,9 @@ export const Premium: React.FC = () => {
 			))}
 			<Captions />
 			<BrandPill />
+			{CTA ? <CtaEnding cta={CTA} th={ENDING_THEME} hasLogo={Boolean(BRAND && BRAND.logo)} /> : null}
 			<BrandEnding />
+			{BRAND && (BRAND.logo || BRAND.wordmark) && BRAND.motion && BRAND.motion !== 'ring' ? <LogoEnding brand={BRAND} th={ENDING_THEME} /> : null}
 		</AbsoluteFill>
 	);
 };
@@ -510,7 +566,7 @@ const brandName = (size: number, light: boolean, weight = 800): React.CSSPropert
 const BrandPill: React.FC = () => {
 	const t = useCurrentFrame() / FPS;
 	if (!BRAND || !(BRAND.name || BRAND.title || BRAND.logo)) return null;
-	if (BRAND.logo && t >= BRAND.at) return null;                      // the logo has left for the ending
+	if ((BRAND.logo || BRAND.wordmark) && t >= BRAND.at) return null;  // the logo has left for the ending
 	const inn = prog(t, 0.6, 0.6);
 	const out = BRAND.logo ? 1 : 1 - prog(t, BRAND.at, 0.4);
 	const light = BRAND.dark;                                          // a dark logo sits on a light pill
@@ -528,9 +584,13 @@ const BrandPill: React.FC = () => {
 	);
 };
 
+/* ========== the endings after the last word: a call to action, then the logo; the engine picks each one's style for this video ========== */
+const CTA = (D_.cta ?? null) as CtaData | null;
+const ENDING_THEME: Theme = {bg: 'radial-gradient(ellipse at 50% 42%, #26221d 0%, #0b0a09 78%)', ink: CREAM, accent: GOLD, accent2: CREAM, font: D, W, H, fps: FPS, light: false};
+
 const BrandEnding: React.FC = () => {
 	const t = useCurrentFrame() / FPS;
-	if (!BRAND || !BRAND.logo || t < BRAND.at) return null;
+	if (!BRAND || !BRAND.logo || t < BRAND.at || (BRAND.motion && BRAND.motion !== 'ring')) return null;
 	const u = t - BRAND.at;
 	const rise = spring({frame: Math.round(u * FPS), fps: FPS, config: {damping: 14, mass: 0.9, stiffness: 90}});
 	const size = interpolate(rise, [0, 1], [58, 400]);

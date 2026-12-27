@@ -157,7 +157,8 @@ export function MotionGraphicCard({ motionId, events, version: fixedVersion, lat
   return <section className="mg assistant-body" dir="rtl" aria-label="موشن‌گرافیک">
     {ownsProgress && (motion.active || motion.status === "failed" || motion.status === "needs_input" || motion.log?.length) ? <div className="mg-progress">
       {(() => {
-        const all = motionSteps(motion, now * 1000).map(step => step.key === "voice" && step.status === "done" && /آماده شد/.test(step.label) ? { ...step, audioSrc: api.motionMediaUrl(motionId, "voice") } : step);
+        const all = motionSteps(motion, now * 1000).map(step => step.key === "voice" && step.status === "done" && /آماده شد/.test(step.label) ? { ...step, audioSrc: api.motionMediaUrl(motionId, "voice") } : step)
+          .map(step => step.mediaPaths ? { ...step, media: step.mediaPaths.map(path => ({ src: api.motionStepMediaUrl(motionId, path), kind: /\.(mp4|webm|mov)$/i.test(path) ? "video" as const : "image" as const })) } : step);
         const last = all[all.length - 1];
         const rendering = motion.active && last?.key === "render" && !shown;
         // The cloud's own percentage when it reports one; otherwise an estimate from the measured render speed (shown with ≈), never a made-up number.

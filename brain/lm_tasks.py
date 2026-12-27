@@ -62,8 +62,8 @@ def ordered(pairs):
     return [pair for _, pair in sorted(enumerate(pairs), key=key)]
 
 
-# Cross-provider versions may differ; never pretend Opus 5.5 exists on Arvan.
-POWER = ordered([("jarvis", "CLAUDE_OPUS_5_5"), ("arvancloud", "Claude-Opus-4.7")])
+# Cross-provider versions may differ; never pretend Opus 5.6 exists on Arvan.
+POWER = ordered([("jarvis", "CLAUDE_OPUS_5_6"), ("arvancloud", "Claude-Opus-4.7")])
 STORY = ordered([("jarvis", "CLAUDE_SONNET_5_5"), ("arvancloud", "Claude-Sonnet-4.6")])
 LIGHT = ordered([("google", "gemini-3.5-flash"), ("arvancloud", "DeepSeek-V4-Flash"),
                  ("arvancloud", "GLM-5.3-Flash"), ("jarvis", "DEEPSEEK_V4_FLASH")])
@@ -96,9 +96,9 @@ TASKS = {
     # Hermes (Instagram agent): Jarvis first with the strongest Claude, then Sonnet 5.5 on Jarvis, then ArvanCloud's Claude (the operator order Jarvis > Arvan);
     # the gateway's direct fallbacks apply after these. The models are changed in the AI settings.
     "hermes_agent": _task("Hermes · Instagram Agent (analysis, proposals, skills)", "chat",
-                          [("jarvis", "CLAUDE_OPUS_5_5"), ("jarvis", "CLAUDE_SONNET_5_5"), ("arvancloud", "Claude-Opus-4.7")], "editing_agent"),
+                          [("jarvis", "CLAUDE_OPUS_5_6"), ("jarvis", "CLAUDE_SONNET_5_5"), ("arvancloud", "Claude-Opus-4.7")], "editing_agent"),
     "hermes_chat": _task("Hermes · Agent Chat", "chat",
-                         [("jarvis", "CLAUDE_SONNET_5_5"), ("jarvis", "CLAUDE_OPUS_5_5"), ("arvancloud", "Claude-Sonnet-4.6")], "general_chat"),
+                         [("jarvis", "CLAUDE_SONNET_5_5"), ("jarvis", "CLAUDE_OPUS_5_6"), ("arvancloud", "Claude-Sonnet-4.6")], "general_chat"),
     "segment_analysis": _task("Segment Analysis", "chat", LIGHT, "editing_agent"),
     "engine_advisor": _task("Engine Advisor (guide page chat)", "chat", STORY, "editing_agent"),
     "transcript_correction": _task("Transcript Correction", "chat", LIGHT, "subtitles"),

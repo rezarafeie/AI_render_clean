@@ -1,11 +1,19 @@
 import React from 'react';
 import {Easing, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
+import data from './data.json';
+
+/* The film's own accent (data.accent, chosen per video by the engine); without it the reference's coral. CORAL & co. are THIS accent whatever its hue. */
+const AC = ((data as any).accent ?? {}) as Record<string, string>;
 
 export const W = 1080;
 export const H = 1920;
 export const SPLIT = 1010;
-export const CORAL = '#E8705A';
-export const CORAL2 = '#F5A98B';
+export const CORAL = AC.main ?? '#E8705A';
+export const CORAL2 = AC.light ?? '#F5A98B';
+export const PAPER = AC.paper ?? '#F3F1EC';
+export const PAPER_GRAPHIC = AC.paperGraphic ?? '#F1EEE8';
+export const PAPER_ALT = AC.paperAlt ?? '#E6DCCF';
+export const PAPER_END = AC.paperEnd ?? '#ECE7DF';
 export const INK = '#141414';
 export const MUTED = '#6A6763';
 export const GREEN = '#1FA463';
@@ -32,7 +40,7 @@ export const useSp = (at: number, damping = 12, mass = 0.7, stiffness = 140) => 
 export const fa = (n: number | string) => String(n).replace(/[0-9]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[+d]);
 
 export const coralText: React.CSSProperties = {
-	background: `linear-gradient(180deg, #F07F62 0%, ${CORAL} 55%, #D2452F 100%)`,
+	background: `linear-gradient(180deg, ${AC.top ?? '#F07F62'} 0%, ${CORAL} 55%, ${AC.bottom ?? '#D2452F'} 100%)`,
 	WebkitBackgroundClip: 'text',
 	backgroundClip: 'text',
 	color: 'transparent',

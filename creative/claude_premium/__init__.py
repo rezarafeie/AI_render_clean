@@ -128,6 +128,7 @@ class Cue(BaseModel):
 class Look(BaseModel):
     model_config = ConfigDict(extra="ignore")
     palette: str = "cream-gold-espresso"
+    accent: str = ""                           # "#RRGGBB": the film's own accent colour (chosen for THIS video); empty = the named palette's
     grade: str = "warm-lux"
     rhythm: str = "calm"                       # calm | punchy
     leaks: bool = True
@@ -177,14 +178,18 @@ YOUR JOB, in order:
 3. BEHIND TEXT (0-3 of them, the signature): a single heavy word the speaker says that passes BEHIND him (kind "behind"): style "word" (a Persian word, big, dark on a light wall / light on a
    dark one) or "latin" (an English word letter by letter); style "stepped" for «very very IMPORTANT». It needs head room: use it only on a calm moment and only when the word is the
    idea of the whole video; a peak ("the most important thing") may have climax true. If you are not sure, use fewer: an unreadable behind-text is worse than none.
-4. LOOK: palette (cream-gold-espresso warm luxury | ice-blue-silver technology | mono-red ad | black-neon-green energy | coral-beige friendly teaching), grade (warm-lux | cine | natural), rhythm
+4. LOOK: the film's COLOUR is chosen for THIS video, never a habit: do NOT default to gold/brown. Decide from (a) a colour the person asked for or their brand colour, if the notes say one
+   (that wins), (b) FOOTAGE COLOURS below (the wall, clothes, light: pick an accent that stands out against them and still belongs, e.g. a deep teal or electric blue on a warm beige wall,
+   a warm amber or coral on a cold grey one), (c) the topic's feeling (money/trust, health, energy, calm, urgency, luxury...). "accent": a "#RRGGBB" for the graphics (readable on dark glass:
+   saturated mid-light tones, not pastel, not near-black); "palette" is the closest named base for the panels' light/dark mood: (cream-gold-espresso warm luxury | ice-blue-silver technology | mono-red ad | black-neon-green energy | coral-beige friendly teaching).
+   One accent for the whole film; the accent may shift tone between sections only through the props you write. grade (warm-lux | cine | natural), rhythm
    (calm | punchy), captions style "clean" (the reference; default) | "two-tier" (a gold key word under small words) | "pill" (karaoke on a glass pill). The graphics are drawn in this palette.
 5. KEY WORDS for the captions: the words that carry the claim: a name, a number, the main verb of a claim, an emotional word; at most 2 in a short phrase, about 1 word in 4.
-6. DROP fillers («اِاِاِ», «اممم», a meaningless «خب»), false starts and words the speaker corrected, a half sentence at the very end; never drop meaning.
+6. DROP nothing: leave "drop" empty (the cut removes only pure fillers like «اِاِاِ», «اممم» by itself; false starts and corrections stay as spoken).
 
 Return strict JSON:
 {"drop": [i...], "brief": "one line: the idea of the video and the look",
- "look": {"palette": "...", "grade": "...", "rhythm": "calm", "leaks": true, "grain": true, "captions": "clean"},
+ "look": {"palette": "...", "accent": "#RRGGBB", "grade": "...", "rhythm": "calm", "leaks": true, "grain": true, "captions": "clean"},
  "key": [i...],
  "props": [{"name": "message_stack", "zone": "lower", "at": 12, "to": 19, "what": "…", "hooks": {"row1": 12, "tag": 17}}],
  "moments": [{"kind": "behind", "style": "latin|word|stepped", "at": i, "to": j, "kicker": "short Persian line above (optional)", "word": "OVERVIEW", "sphere": false, "zoom": 0.1, "climax": false}],
@@ -224,7 +229,7 @@ key word laid on top of a list row or a line of text: a key word gets its own ro
 appears in that place. No rows of single letters, day initials, keyboard keys or glyphs: every element is a word or number that says something."""
 MAX_PROPS_DENSE = 34
 PROP_SECONDS = (1.4, 3.6)
-PROP_SECONDS_DENSE = (1.8, 4.8)
+PROP_SECONDS_DENSE = (2.6, 7.0)
 
 
 def prop_density(p: Plan, words: list[dict]) -> list[str]:
@@ -246,11 +251,12 @@ def prop_density(p: Plan, words: list[dict]) -> list[str]:
     return problems[:8]
 
 
-def plan(words: list[dict], context: str = "", dense: bool = False) -> Plan:
+def plan(words: list[dict], context: str = "", dense: bool = False, colors: list[str] | None = None) -> Plan:
     from creative import llm
     listing = "\n".join(f"{w['i']}: {w['t']}  ({w['start']:.2f})" for w in words)
     user = ("THE NUMBERED TRANSCRIPT (index: word (seconds in the raw video)):\n" + listing
-            + (f"\n\nWHAT THE PERSON ASKED / KNOWS ABOUT THIS VIDEO:\n{context.strip()[:2000]}" if context.strip() else ""))
+            + (f"\n\nWHAT THE PERSON ASKED / KNOWS ABOUT THIS VIDEO:\n{context.strip()[:2000]}" if context.strip() else "")
+            + (f"\n\nFOOTAGE COLOURS (the video's own dominant colours, most common first): {', '.join(colors)}" if colors else ""))
     guide = PLAN_GUIDE + (DENSE_PLAN if dense else "")
     with cm._long_call(600, 12000):
         result = cm._retrying(lambda: llm.ask(Plan, guide, user, route=cm.ROUTE, tokens=16000 if dense else 12000, attempts=2))
@@ -281,6 +287,7 @@ def sanitize(p: Plan, words: list[dict], dense: bool = False) -> Plan:
     p.drop = [i for i in p.drop if valid(i)]
     p.key = sorted({i for i in p.key if valid(i)})
     p.look.palette = p.look.palette if p.look.palette in PALETTES else PALETTES[0]
+    p.look.accent = p.look.accent.strip().upper() if re.fullmatch(r"#[0-9a-fA-F]{6}", p.look.accent.strip()) else ""
     p.look.grade = p.look.grade if p.look.grade in GRADES else "warm-lux"
     p.look.rhythm = "punchy" if p.look.rhythm == "punchy" else "calm"
     props, seen = [], set()
@@ -411,6 +418,10 @@ def footage_tone(video: Path) -> dict:
     return {"luma": round(sum(lumas) / len(lumas), 1), "warmth": round(sum(warmth) / len(warmth), 1)}
 
 
+from creative import film_color  # noqa: E402
+from creative.film_color import custom_palette, footage_colors  # noqa: E402  (shared with the other engines: one film, its own colour)
+
+
 def wall_is_light(graded: Path, total: float) -> bool:
     """True when the band above the speaker's head (where text passes behind) is light: then the behind text is dark (the playbook's most important legibility call)."""
     try:
@@ -510,7 +521,7 @@ def schedule(p: Plan, cut: dict, *, has_face: bool, dense: bool = False) -> dict
         channel = "main" if zone in {"top", "lower"} else zone
         if s < channels.get(channel, 0.0) + 0.15:
             s = channels[channel] + 0.15
-        if e - s < 1.3 or s >= total - 0.8:
+        if e - s < (2.2 if dense else 1.3) or s >= total - 0.8:
             notes.append(f"گرافیک «{pr.name}» بعد از رعایت فاصله‌ها جا نشد و حذف شد")
             continue
         e = min(e, total - 0.3)
@@ -639,7 +650,7 @@ def build_data(p: Plan, cut: dict, sched: dict, face: list[float], face_y: float
         sfx.append({"t": end["s"], "f": "shimmer", "v": 0.45})
     total = sched["total"]
     sfx = sorted(({"t": round(max(0.0, x["t"]), 3), "f": x["f"], "v": round(SFX_LEVEL.get(x["f"], 0.12) * min(1.0, x["v"] / 0.5), 3)} for x in sfx if x["t"] < total), key=lambda x: x["t"])
-    style = {"palette": p.look.palette, "behindInk": ink, "leaks": p.look.leaks, "grain": p.look.grain, "capY": 1180, "faceTargetY": 740,
+    style = {"palette": p.look.palette, **({"custom": custom_palette(p.look.accent, p.look.palette)} if p.look.accent else {}), "behindInk": ink, "leaks": p.look.leaks, "grain": p.look.grain, "capY": 1180, "faceTargetY": 740,
              "captions": p.look.captions, "baseZoom": [1.0, 1.12, 1.04, 1.16, 1.0, 1.1] if p.look.rhythm == "calm" else [1.0, 1.16, 1.05, 1.22, 1.0, 1.14, 1.08]}
     return {"total": total, "fps": FPS, "cuts": cut["cuts"], "face": face, "faceStep": 0.2, "faceY": round(face_y, 1), "faceDx": 0, "video": {"w": size[0], "h": size[1]},
             "kw": {str(w["i"]): w["s"] for w in cut["words"]}, "faceH": round(face_h, 1), "style": style, "props": [dict(x) for x in sched.get("props", [])], "caps": caps, "behind": behind, "cards": cards, "topics": topics, "zooms": sched["zooms"],
@@ -786,9 +797,29 @@ def write_props(p: Plan, words: list[dict], names: set[str] | None = None, *, fe
     return previous
 
 
+_TOP_DECL = re.compile(r"^(?:export\s+)?(?:const|let|var|function|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)", re.M)
+
+
+def _unique_declarations(header: str, present: list[str], code: dict[str, str]) -> list[str]:
+    """The props are written apart and joined into one file: two of them each declaring `const espresso = ...` at the top level fail the whole build
+    ("The symbol has already been declared", 13 errors on 2026-12-13), and the rewrite asked of the model repeats it. A name a later prop declares again
+    is renamed inside that prop only (`espresso` → `espresso_<prop>`), so the file always builds."""
+    seen = set(_TOP_DECL.findall(header))
+    out = []
+    for n in present:
+        text = code[n]
+        names = set(_TOP_DECL.findall(text))
+        for dup in sorted(names & seen):
+            text = re.sub(r"(?<![\w$.\"'])" + re.escape(dup) + r"(?![\w$\"'])", f"{dup}_{n}", text)
+            names.discard(dup); names.add(f"{dup}_{n}")
+        seen |= names
+        out.append(text)
+    return out
+
+
 def props_file(p: Plan, code: dict[str, str]) -> str:
     present = [g.name for g in p.props if g.name in code]
-    body = "\n\n".join(code[n] for n in present)
+    body = "\n\n".join(_unique_declarations(_props_header(), present, code))
     table = ",\n".join(f"\t{n}: G_{n}" for n in present)
     return _props_header() + "\n" + body + f"\n\nexport const GRAPHICS: Record<string, React.FC<GP>> = {{\n{table}\n}};\n"
 
@@ -825,12 +856,32 @@ def cut_outs(work: Path, graded: Path, sched: dict, face: list[float], size: tup
     for n, h in windows:
         x, y, w, hh = crop_of(face, size, h["s"], h["e"])
         jobs.append({"n": n, "start": round(h["s"], 3), "duration": round(h["e"] - h["s"], 3), "crop": [x, y, w, hh], "out": str(work / "public" / "seg" / f"fg{n}.webm")})
+    all_jobs = list(jobs)
     order = {job["n"]: k for k, job in enumerate(jobs)}
 
     def tick(n: int, done: int, total: int) -> None:
         progress(36 + int(((order[n] + done / max(1, total)) / len(jobs)) * 11), f"دارم سوژه را جدا می‌کنم ({order[n] + 1} از {len(jobs)})")
+    tops: dict[int, int] = {}
     try:
-        tops = segment.run_windows(graded, jobs, fps=FPS, should_stop=cancelled, on_progress=tick)
+        try:
+            from creative.claude_premium import segment_cloud
+            if segment_cloud.available():
+                tops, failed = segment_cloud.run_windows(graded, jobs, work / "public" / "seg" / "cloud", fps=FPS, should_stop=cancelled,
+                                                         on_done=lambda d, t: progress(36 + int(d / max(1, t) * 11), f"دارم سوژه را جدا می‌کنم ({d} از {t})"))
+                shutil.rmtree(work / "public" / "seg" / "cloud", ignore_errors=True)
+                jobs = [j for j in jobs if j["n"] in failed]
+                if jobs and not tops:
+                    note("segment", "دارم سوژه را به روش دیگری جدا می‌کنم؛ کمی بیشتر طول می‌کشد", "done", "; ".join(failed.values())[:300])
+        except InterruptedError:
+            raise
+        except Exception as exc:                          # the cloud path broke as a whole: every window is cut out on this server as before
+            log.warning("cloud cut-out failed as a whole: %s", str(exc)[:300])
+            note("segment", "دارم سوژه را به روش دیگری جدا می‌کنم؛ کمی بیشتر طول می‌کشد", "done", str(exc)[:300])
+            tops = {}
+        if jobs:
+            order = {job["n"]: k for k, job in enumerate(jobs)}
+            tops.update(segment.run_windows(graded, jobs, fps=FPS, should_stop=cancelled, on_progress=tick))
+        jobs = [j for j in all_jobs]
     except InterruptedError:
         raise Cancelled()
     except Exception as exc:
@@ -866,10 +917,25 @@ def _trimmed_logo(src: Path, dest: Path) -> None:
         shutil.copy2(src, dest)
 
 
+def film_font(font_id: str) -> dict | None:
+    """The kit's description of the font the person chose ({id, family, faces: [{file, src, weight}]}); None = the default (Doran)."""
+    from creative import font_catalog
+    entry = font_catalog.get(str(font_id or "").strip())
+    if not entry or entry["id"] == "doran" or entry.get("builtin") or not entry.get("faces"):
+        return None
+    faces = []
+    for n, face in enumerate(entry["faces"]):
+        if not (font_catalog.DIR / face["file"]).is_file():
+            continue
+        suffix = Path(face["file"]).suffix.lower() or ".ttf"
+        faces.append({"file": f"fonts/film-{entry['id']}-{n}{suffix}", "src": face["file"], "weight": str(face.get("weight") or "400"), "variable": bool(face.get("variable"))})
+    return {"id": entry["id"], "family": entry["css_families"][0] if entry.get("css_families") else entry["family"], "faces": faces} if faces else None
+
+
 def project(work: Path, data: dict, graphics_tsx: str = "", logo: str = "") -> Path:
     src = work / "src"
     src.mkdir(parents=True, exist_ok=True)
-    for name in ("Premium.tsx", "gfx.tsx", "tokens.tsx", "Root.tsx", "index.ts"):
+    for name in ("Premium.tsx", "gfx.tsx", "tokens.tsx", "Endings.tsx", "Root.tsx", "index.ts"):
         shutil.copy2(KIT / "src" / name, src / name)
     shutil.copy2(cm.KIT / "render.mjs", work / "render.mjs")
     shutil.copy2(cm.KIT / "tsconfig.json", work / "tsconfig.json")
@@ -882,6 +948,11 @@ def project(work: Path, data: dict, graphics_tsx: str = "", logo: str = "") -> P
     if doran is None:
         raise RuntimeError("the Doran font file is missing from the font library")
     shutil.copy2(doran, fonts / "doran.ttf")
+    chosen = (data.get("style") or {}).get("font") or {}
+    for face in chosen.get("faces", []):                                  # the person's own font: its files go with the project
+        source = font_catalog.DIR / face["src"]
+        if source.is_file():
+            shutil.copy2(source, fonts / face["file"].split("/")[-1])
     if logo and Path(logo).is_file():
         _trimmed_logo(Path(logo), work / "public" / "logo.png")
     (src / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -1024,7 +1095,7 @@ def _save_checkpoint(work: Path, fp: str, ck: dict, **parts) -> None:
 
 def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, progress: Callable[[int, str], None], cancelled: Callable[[], bool],
          render_cloud: Callable[[Path, Path], bool] | None = None, music: Callable[[str, float], Path | None] | None = None, context: str = "",
-         brand: dict | None = None, dense: bool = False) -> dict:
+         brand: dict | None = None, dense: bool = False, accent: str = "", font: str = "") -> dict:
     """The premium edit into `out`. Raises on failure (the caller falls back to the previous talking engine). `brand` (name / title / logo) is taken for the
     same call as the talking engine's; the premium film keeps its own closing name card."""
     def check():
@@ -1038,7 +1109,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     note("engine", "موتور «پریمیوم موشن»: قالب پریمیوم تمام‌قاب (دوربین مجازی، رنگ سینمایی، زیرنویس موشن، نوشتهٔ پشت سوژه) با موشن‌گرافیک‌های پرجزئیات و پیاپی "
                    "که روی هر عدد، مطالعه، فهرست و قدمِ حرف گوینده ساخته می‌شوند" if dense else
          "موتور «تدوین پریمیوم تمام‌قاب»: دوربین مجازی، زیرنویس موشن دوطبقه، کارت‌های شیشه‌ای و نوشته‌های پشت سوژه روی یک کادر کامل", "done")
-    fp = _fingerprint(video, words, context + ("|dense" if dense else ""))
+    fp = _fingerprint(video, words, "dense" if dense else "")          # the request text is NOT part of it: an edit (a call to action, a colour, a logo) never throws away the plan and the written graphics
     ck = _load_checkpoint(work, fp)
     if ck.get("plan"):
         p = Plan.model_validate(ck["plan"])
@@ -1047,9 +1118,18 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
         note("plan", f"تدوینگر (Opus) دارد متن {len(words)} کلمه‌ای را می‌خواند و نقشهٔ لحظه‌ها را می‌چیند: هوک، عنوان، فهرست، مفهوم کلیدی، اوج")
         progress(18, "دارم نقشهٔ لحظه‌ها را می‌چینم.")
         shutil.rmtree(work / "stills", ignore_errors=True)             # a fresh build: the last film's stills must not show as this one's live frames
-        p = ct._waiting(progress, 18, "دارم نقشهٔ لحظه‌ها را می‌چینم", lambda: plan(words, context, dense=dense))
+        p = ct._waiting(progress, 18, "دارم نقشهٔ لحظه‌ها را می‌چینم", lambda: plan(words, context, dense=dense, colors=footage_colors(video)))
         _save_checkpoint(work, fp, ck, plan=p.model_dump(), code={}, graded=None, segs={}, rendered=False)
-    drops = set(p.drop) | ct.auto_drops(words)
+    chosen = film_color.clean_hex(accent)
+    if chosen:                                                     # the person's colour wins; ONLY the colour changes: the plan, the written graphics and the cut are kept
+        if p.look.accent != chosen:
+            p.look.accent = chosen
+            _save_checkpoint(work, fp, ck, plan=p.model_dump(), rendered=False)
+            ck["rendered"] = False
+        note("plan", f"رنگ این فیلم: {film_color.color_name(chosen)} ({chosen}) — انتخاب شما", "done")
+    else:
+        note("plan", f"رنگ این فیلم: {film_color.color_name(p.look.accent) if p.look.accent else p.look.palette} (از رنگ‌های خود ویدیو و حال‌وهوای موضوع انتخاب شد)", "done")
+    drops = ct.auto_drops(words)                                   # only the fillers («اِاِاِ», «اممم»): the planner's own picks (false starts, corrections) are never cut, the speaker's words stay as said
     kinds = {k: sum(1 for m in p.moments if m.kind == k) for k in ("card", "behind", "list", "end")}
     note("plan", f"نقشه آماده شد: {kinds['card']} کارت، {kinds['behind']} نوشتهٔ پشت سوژه، {kinds['list']} فهرست، {len(drops)} کلمهٔ اضافه حذف می‌شود", "done",
          (p.brief + "\n" if p.brief else "") + "\n".join(f"{m.kind}{' ' + m.style if m.kind == 'behind' else ''} @{m.at} — {m.word or m.title or m.name or ''} — "
@@ -1121,9 +1201,24 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     if dense:                                                            # «پریمیوم موشن»: caption plate, graphics clipped to their band, a lighter look on a lit source
         light_source = tone["warmth"] > 22 or tone["luma"] > 125
         data["style"].update(dense=True, vig=0.22 if light_source else 0.35, shade=0.22 if light_source else 0.35)
+    chosen_font = film_font(font)
+    if chosen_font:
+        data["style"]["font"] = chosen_font
     mark = ct.brand_data(brand)                                          # the person's name and logo: a pill at the bottom, then the logo ending (Talking 5's)
     logo = mark.get("logo", "")
-    data = ct.with_brand(data, mark)
+    cta_text = str((brand or {}).get("cta") or "")
+    picks = {}
+    if cta_text or mark.get("logo") or mark.get("name"):               # the endings' style is chosen for THIS video once, and kept on every later render
+        from creative import endings
+        picks = endings.choose(" ".join(w["t"] for w in words)[:1200], cta_text, mark.get("name", ""), fp, ck.get("endings"))
+        _save_checkpoint(work, fp, ck, endings=picks)
+        cta_names = {"card": "کارت", "bubble": "جعبهٔ کامنت", "dm": "دایرکت", "stamp": "مهر درشت", "arrow": "فلش"}
+        motions = {"ring": "حلقه", "slam": "ضربه", "orbit": "مدار", "wipe": "جارو"}
+        if cta_text:
+            note("plan", f"کال‌تو‌اکشن پایانی با سبک «{cta_names.get(picks.get('cta_style'), 'کارت')}» ساخته می‌شود", "done")
+        if mark.get("logo") or mark.get("name"):
+            note("plan", f"لوگوموشن پایانی: «{motions.get(picks.get('logo_motion'), 'حلقه')}»", "done")
+    data = ct.with_brand(data, mark, cta_text, picks, wordmark=True)
     data["sfx"] = [{**c, "f": {"riser": "swell", "sparkle": "shimmer"}.get(c["f"], c["f"])} for c in data["sfx"]]
     if mark:
         note("plan", f"نام «{mark.get('name') or '—'}» پایین ویدیو در یک کپسول شیشه‌ای می‌نشیند" + ("، و بعد از آخرین کلمه لوگو به وسط می‌آید و با حلقهٔ طلایی و نام پایان می‌گیرد" if logo else ""), "done")
@@ -1138,9 +1233,9 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
         project(work, data, source, logo)
         note("build", "دارم پروژه را می‌سازم و از هر لحظه عکس می‌گیرم")
         progress(48 + attempt * 2, "دارم صحنه‌ها را می‌سازم و بررسی می‌کنم.")
-        ok, detail, built = cm.patient_stills(lambda: stills(work, data), note)
+        ok, detail, built = cm.patient_stills(lambda: ct._waiting(progress, 48 + attempt * 2, "دارم فریم‌های بازبینی را می‌سازم (چند دقیقه روی سرور شلوغ)", lambda: stills(work, data), every=20), note)
         if ok and built:
-            note("build", f"پروژه ساخته شد و از {len(built)} لحظه عکس گرفته شد", "done")
+            note("build", f"پروژه ساخته شد و از {len(built)} لحظه عکس گرفته شد", "done", frames=built)       # the chat shows the preview frames under this step
             break
         wrong = ct.blame(detail, source, names) or names
         note("build", f"ساخت خطا داد؛ گرافیک‌های {', '.join(wrong)} دوباره نوشته می‌شوند (تلاش {attempt + 1} از ۴)", "active", detail[:1200])
@@ -1178,7 +1273,8 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
         shutil.copytree(work, trial, symlinks=True, ignore=shutil.ignore_patterns("stills", "out", "qa"))
         fixed_source = props_file(p, revised)
         project(trial, data, fixed_source, logo)
-        ok, detail, trial_built = stills(trial, data)
+        note("review", "دارم گرافیک‌های اصلاح‌شده را در یک نسخهٔ آزمایشی می‌سازم تا مطمئن شوم خطا ندارند")
+        ok, detail, trial_built = ct._waiting(progress, 58, "دارم گرافیک‌های اصلاح‌شده را می‌سازم", lambda: stills(trial, data), every=20)
         shutil.rmtree(trial, ignore_errors=True)
         if ok and trial_built:
             code = revised
@@ -1192,14 +1288,15 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     shutil.copy2(sheet, work / "sheet.jpg")
     check()
 
-    note("render", "دارم ویدیو را رندر می‌کنم")
-    progress(66, "دارم ویدیو را رندر می‌کنم.")
+    note("render", "دارم پروژه را برای ارسال به رندر آماده می‌کنم")         # the render step is named when the cloud/server render REALLY starts (its own stage notes follow)
+    progress(66, "دارم پروژه را برای ارسال به سرور آماده می‌کنم.")
     video_out = work / "out" / "video.mp4"
-    if ck.get("rendered") and video_out.is_file():
+    ending = json.dumps({"brand": mark, "cta": cta_text, "picks": picks, "kit": "fa3", "font": (data["style"].get("font") or {}).get("id", ""), "props": sorted(g["name"] for g in data["props"])}, sort_keys=True, default=str)    # the endings after the last word: a change of them re-renders the film (the plan, graphics and cut stay)
+    if ck.get("rendered") and ck.get("ending", ending) == ending and video_out.is_file():
         note("render", "ویدیوی رندرشده از ساخت قبلی برداشته شد", "done")
     else:
         ct.render_video(work, video_out, render_cloud=render_cloud, note=note, progress=progress, check=check)
-        _save_checkpoint(work, fp, ck, rendered=True)
+        _save_checkpoint(work, fp, ck, rendered=True, ending=ending)
 
     note("mix", "دارم صدا را میکس می‌کنم: کمپرسور و حذف نویز روی صدا، موسیقی زیر صدا (داکینگ)، افکت‌های صوتی گره‌خورده به هر لحظه")
     progress(95, "دارم صدا را میکس می‌کنم.")
@@ -1217,4 +1314,4 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     pool.shutdown(wait=False)
     (work / "checkpoint.json").unlink(missing_ok=True)           # a finished film: the next render of this video is a fresh one, not this one again
     moments = len(data["props"]) + len(data["behind"])
-    return {"output": out, "duration": data["total"], "beats": max(1, moments), "behind": len(data["behind"])}
+    return {"output": out, "duration": data["total"], "beats": max(1, moments), "behind": len(data["behind"]), "accent": p.look.accent}

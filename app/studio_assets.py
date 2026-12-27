@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import re
 from pathlib import Path
 
@@ -92,6 +93,36 @@ def note_frames(job_dir: Path, note: dict) -> list[dict]:
         if src:
             out.append({"kind": "image", "scene": frame.get("n"), "group": "پیش‌نمایش پنل‌های طراحی‌شده (پیش از رندر)", "label": frame.get("label") or "", "src": src})
     return out
+
+
+_STILL = re.compile(r"s_\d+(?:\.\d+)?\.jpg")
+
+
+def live_stills(job_dir: Path, variant: str | None, limit: int = 24) -> list[dict]:
+    """The quality-check frames the premium / Talking 5 engine has made SO FAR, as prepared files for the step log (copies kept with the job: the engine wipes its own
+    stills folder at the next build). Time order, spread over the reel when there are more than `limit`."""
+    try:
+        from app import talking_reel
+        folder = talking_reel.stills_dir(job_dir, variant)
+        if not folder.is_dir():
+            return []
+        files = sorted((f for f in folder.iterdir() if _STILL.fullmatch(f.name)), key=lambda f: float(f.name[2:-4]))
+        if len(files) > limit:
+            step = (len(files) - 1) / (limit - 1)
+            files = [files[round(i * step)] for i in range(limit)]
+        keep = job_dir / "preview_frames"
+        keep.mkdir(exist_ok=True)
+        out = []
+        for n, f in enumerate(files, 1):
+            target = keep / f"live_{int(f.stat().st_mtime)}_{f.name}"
+            if not target.is_file():
+                shutil.copy2(f, target)
+            src = _safe(job_dir, target)
+            if src:
+                out.append({"kind": "image", "scene": n, "group": "فریم‌های ساخته‌شده تا اینجا", "label": f"ثانیهٔ {float(f.name[2:-4]):g}", "src": src})
+        return out
+    except Exception:
+        return []
 
 
 def review_frames(job_dir: Path, report: dict | None) -> list[dict]:

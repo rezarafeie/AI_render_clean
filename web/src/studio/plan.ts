@@ -45,8 +45,11 @@ export function restoreEdits(current: PlanContent, target: PlanContent): PlanEdi
   if (target.hook.text !== current.hook.text) { edits.hook = target.hook.text; edits.hook_highlight = target.hook.highlight; }
   else if (!sameList(target.hook.highlight, current.hook.highlight)) edits.hook_highlight = target.hook.highlight;
   if (target.look.preset !== current.look.preset && target.look.preset !== "custom") edits.look = target.look.preset;
-  if (target.look.accent_color !== current.look.accent_color) edits.accent_color = target.look.accent_color;
+  if (target.look.accent_user && target.look.accent_color !== current.look.accent_color) edits.accent_color = target.look.accent_color;
+  else if (target.look.accent_auto && !current.look.accent_auto) edits.accent_auto = true;
+  else if (target.look.accent_color !== current.look.accent_color) edits.accent_color = target.look.accent_color;
   if (target.look.caption_font !== current.look.caption_font) edits.caption_font = target.look.caption_font;
+  if ((target.look.film_font || "doran") !== (current.look.film_font || "doran")) edits.film_font = target.look.film_font || "doran";
   if (target.look.zoom !== current.look.zoom) edits.zoom = target.look.zoom;
   if ((target.look.bottom_shade ?? 0) !== (current.look.bottom_shade ?? 0)) edits.bottom_shade = target.look.bottom_shade ?? 0;
   if (target.look.key_moments !== current.look.key_moments) edits.key_moments = target.look.key_moments;

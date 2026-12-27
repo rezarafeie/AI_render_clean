@@ -82,7 +82,8 @@ async def otp_login(body: CodeBody, request: Request):
 @router.post("/otp/signup")
 async def otp_signup(body: SignupCodeBody, request: Request):
     try:
-        return _token_response(await authx.signup_with_code(body.email, body.phone, body.name, body.code), request)
+        meta = {"ip": _ip(request), "agent": request.headers.get("user-agent", "")}
+        return _token_response(await authx.signup_with_code(body.email, body.phone, body.name, body.code, meta), request)
     except authx.AuthxError as exc:
         return _fail(exc)
 

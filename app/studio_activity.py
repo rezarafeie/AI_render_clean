@@ -26,6 +26,8 @@ LABELS = {
     'script_generation': ('script', 'در حال نوشتن سناریو و متن گویندگی هستم.'),
     'hyperframes_design': ('motion_generation', 'در حال طراحی موشن‌گرافیک هستم.'),
     'remotion_design': ('motion_generation', 'در حال طراحی صحنه‌های موشن هستم.'),
+    'reference_style_analysis': ('reference_style_analysis', 'دارم سبک بصری رفرنس را از روی فریم‌ها توصیف می‌کنم: تایپوگرافی، چیدمان، حرکت و گذارها.'),
+    'reference_frame_review': ('reference_frame_review', 'دارم فریم‌های رفرنس را یکی‌یکی بررسی می‌کنم: متن روی تصویر، چیدمان و تغییر هر نما.'),
 }
 
 

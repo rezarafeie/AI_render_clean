@@ -198,7 +198,7 @@ export type DirectJob = { id: string; kind: "handoff" | "publish"; status: "queu
   smart_dm?: { active: boolean; keyword: string } | null };
 export type AgentMode = "lite" | "medium" | "pro" | "claude";
 export interface StudioAgentRun { id: string; message_id: string; agent_mode: AgentMode; status: string; plan?: {summary: string; steps: {tool: string; label: string}[]}; error?: string;
-  pro?: { spent_credits?: number; budget_credits?: number; turns?: number; calls?: number } }
+  pro?: { spent_credits?: number; budget_credits?: number; turns?: number; calls?: number; elevenlabs_credits?: number } }
 export interface StudioMessage { id: number; role: "user" | "assistant"; content: string; attachments: string[]; created_at: string; agent_mode?: AgentMode; agent_run_id?: string }
 export interface StudioProject {
   id: string; conversation_id: string; engine: "localize" | "talking" | "motion";
@@ -240,7 +240,7 @@ export interface StudioEvent { id: number; seq: number; type: string; data: Reco
 export interface MotionVersion { n: number; created_at: number; change: string; notes: string[]; title: string; summary: string; format: "vertical" | "horizontal" | "square"; duration: number; width: number; height: number; }
 export interface MotionGraphic {
   id: string; conversation_id: string; status: "queued" | "writing" | "checking" | "rendering" | "needs_input" | "completed" | "failed"; stage: string;
-  progress: number; message: string; questions: string[]; error: string | null; request: string; versions: MotionVersion[]; current: number; active: boolean; updated_at: number; snapshots?: { n: number; headline: string; t: number; v?: number }[]; log: { key: string; text: string; state: "active" | "done" | "note"; at: number; done_at?: number }[]; eta_s: number | null; eta_at: number | null;
+  progress: number; message: string; questions: string[]; error: string | null; request: string; versions: MotionVersion[]; current: number; active: boolean; updated_at: number; snapshots?: { n: number; headline: string; t: number; v?: number }[]; log: { key: string; text: string; state: "active" | "done" | "note"; at: number; done_at?: number; detail?: string; request?: string; media?: string[] }[]; eta_s: number | null; eta_at: number | null;
 }
 
 /** Long-video content discovery (app/long_video.py). */
@@ -275,7 +275,7 @@ export interface PlanContent {
   structure: { role: string; intent: string; visual: string; sentence: number | null; at: string; text: string }[];
   duration_s: number;
   style: { id: string; label: string; summary: string; complexity: string };
-  look: { preset: string; grade: Record<string, number>; accent_color: string; caption_font: string; zoom: number; key_moments: boolean;
+  look: { preset: string; grade: Record<string, number>; accent_color: string; accent_name?: string; accent_auto?: boolean; accent_user?: boolean; accent_known?: boolean; caption_font: string; film_font?: string; film_font_label?: string; film_font_supported?: boolean; zoom: number; key_moments: boolean;
   key_moment_effect: string; cold_open: boolean; cold_open_sentence: number | null; zoom_enabled: boolean; zoom_base: number; zoom_close: number; bottom_shade?: number;
   grade_auto?: boolean; framing?: { auto: boolean; shift_x: number; shift_y: number };
   moments: { sentence: number; title: string }[] };
@@ -294,7 +294,7 @@ export interface PlanContent {
 export interface PlanVersion { id: string; n: number; source: string; note: string; created_at: number; fingerprint: string; content: PlanContent }
 export interface PlanState { versions: PlanVersion[]; approved_id: string | null }
 export type PlanEdits = Partial<{
-  hook: string; hook_highlight: string[]; look: string; accent_color: string; caption_font: string; zoom: number; bottom_shade: number;
+  hook: string; hook_highlight: string[]; look: string; accent_color: string; accent_auto: boolean; caption_font: string; film_font?: string; zoom: number; bottom_shade: number;
   key_moments: boolean; logo_enabled: boolean; logo_motion: string; name: string; tagline: string; cta: string;
   concept_id: string; style: string; timeline_edits: PlanContent["timeline_edits"]; broll_edits: PlanContent["broll_edits"];
   music: string; music_mix: Partial<MusicMix>;
@@ -1674,6 +1674,7 @@ export const api = {
   async motionRevise(id: string, change: string): Promise<void> {
     await j(await authFetch(`${BASE}/studio/motion/${id}/revise`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ change }) }));
   },
+  motionStepMediaUrl(id: string, path: string): string { return `${BASE}/studio/motion/${id}/step-media?path=${encodeURIComponent(path)}`; },
   motionSnapshotUrl(id: string, n: number): string { return `${BASE}/studio/motion/${id}/snapshot/${n}`; },
   motionMediaUrl(id: string, kind: "video" | "thumb" | "source" | "voice", version?: number): string { return `${BASE}/studio/motion/${id}/${kind}${version ? `?v=${version}` : ""}`; },
   async conversationDiscovery(conversationId: string): Promise<{ analysis: DiscoveryAnalysis | null }> {

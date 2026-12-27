@@ -1531,7 +1531,12 @@ export const FA: Record<string, string> = {
 "sec": "ثانیه",
 "s": "ثانیه",
 "MB": "مگابایت",
-"GB": "گیگابایت"
+"GB": "گیگابایت",
+"Tutorial": "آموزش",
+"Make a video step by step": "ساخت ویدیو قدم‌به‌قدم",
+"The guided start for new users: choose a video type, add your material, connect Telegram and make it.": "شروع راهنمایی‌شده: نوع ویدیو را انتخاب کن، محتوایت را بده، تلگرام را وصل کن و بساز.",
+"Show the tutorial": "نمایش آموزش",
+"New here? Make your first video step by step": "تازه‌واردی؟ اولین ویدیوت رو قدم‌به‌قدم بساز"
 };
 
 export const RULES: [RegExp, (...match: string[]) => string][] = [

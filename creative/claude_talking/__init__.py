@@ -26,6 +26,7 @@ from typing import Callable
 from pydantic import BaseModel, ConfigDict, Field
 
 from creative import claude_motion as cm
+from creative import film_color
 
 
 def _waiting(progress, percent: int, message: str, call, every: float = 15.0):
@@ -111,6 +112,11 @@ def edl(words: list[dict], drop: set[int]) -> dict:
     last: list[int] = []
     for w in keep:
         s, e = w["start"] - PRE, w["end"] + POST
+        i = w["i"]
+        if i + 1 < len(words) and words[i + 1]["i"] in drop:          # a dropped word right after: its first sound must not leak into this segment (an audible tick at the cut)
+            e = min(e, max(w["end"], words[i + 1]["start"] - 0.015))
+        if i > 0 and words[i - 1]["i"] in drop:                       # a dropped word right before: start after it ended
+            s = max(s, min(w["start"], words[i - 1]["end"] + 0.015))
         if segs and w["i"] - last[-1] == 1 and (w["start"] - words[last[-1]]["end"]) <= MAXGAP:
             segs[-1][1] = max(segs[-1][1], e)
             last[-1] = w["i"]
@@ -219,6 +225,7 @@ class Plan(BaseModel):
     graphics: list[GraphicSpec] = Field(default_factory=list)
     sfx: list[Cue] = Field(default_factory=list)
     music: str = ""
+    accent: str = ""                               # "#RRGGBB": THIS film's accent colour (the kit's CORAL); empty = the engine chooses from the footage
 
 
 PLAN_GUIDE = """You are the editor of a Persian talking-head studio. A horizontal (or vertical) video of a person speaking becomes a vertical 1080x1920 reel:
@@ -228,7 +235,13 @@ The engine is fixed; you write only THIS video's plan, every time as WORD INDICE
  "key": [i...], "money": [i...],
  "graphics": [{"name": "snake_case", "layout": "split|graphic", "what": "...", "hooks": {"label": i}}],
  "sfx": [{"at": i, "f": "pop|stamp|coins|swipe|sparkle|riser|impact|typing|ding", "v": 0.7, "offset": -0.05}],
- "music": "one line: the feel of the music bed"}
+ "music": "one line: the feel of the music bed",
+ "accent": "#RRGGBB: THIS film's accent colour (see ACCENT)"}
+
+ACCENT: the film's colour is chosen for THIS video, never a habit (no default coral/orange). Decide from (a) a colour or brand colour the person's notes ask for (that wins), (b) the
+FOOTAGE COLOURS given below (pick an accent that stands out against the wall, clothes and light yet belongs with them: e.g. deep teal or electric blue on a warm beige wall, warm
+amber or coral on a cold grey one), (c) the topic's feeling (money/trust, health, energy, calm, urgency, luxury). A saturated mid tone readable on a light paper and in white-on-accent
+labels (not pastel, not near-black). Every CORAL/CORAL2/coralText in the graphics is this colour; the light backgrounds are tinted by it.
 
 DROP: fillers («اِاِاِ», «اممم», a meaningless «خب»), false starts and repeated words the speaker corrected; a lone «یا»/«و» right before a filler. Never drop meaning.
 
@@ -289,11 +302,12 @@ def density(p: Plan, words: list[dict]) -> list[str]:
     return problems[:8]
 
 
-def plan(words: list[dict], context: str = "") -> Plan:
+def plan(words: list[dict], context: str = "", colors: list[str] | None = None) -> Plan:
     from creative import llm
     listing = "\n".join(f"{w['i']}: {w['t']}  ({w['start']:.2f})" for w in words)
     user = ("THE NUMBERED TRANSCRIPT (index: word (seconds in the raw video)):\n" + listing
-            + (f"\n\nWHAT THE PERSON ASKED / KNOWS ABOUT THIS VIDEO:\n{context.strip()[:2000]}" if context.strip() else ""))
+            + (f"\n\nWHAT THE PERSON ASKED / KNOWS ABOUT THIS VIDEO:\n{context.strip()[:2000]}" if context.strip() else "")
+            + (f"\n\nFOOTAGE COLOURS (the video's own dominant colours, most common first): {', '.join(colors)}" if colors else ""))
     with cm._long_call(600, 12000):
         result = cm._retrying(lambda: llm.ask(Plan, PLAN_GUIDE, user, route=cm.ROUTE, tokens=12000, attempts=2))
     p = sanitize(result, words)
@@ -318,6 +332,7 @@ def _slug(name: str | None) -> str:
 
 def sanitize(p: Plan, words: list[dict]) -> Plan:
     n = len(words)
+    p.accent = film_color.clean_hex(p.accent)
     valid = lambda i: isinstance(i, int) and 0 <= i < n
     names: dict[str, GraphicSpec] = {}
     for g in p.graphics:
@@ -366,7 +381,7 @@ heard; dur = the beat's length in seconds. useT() = seconds since the beat start
 the word). Coordinates: a "split" graphic draws in the top 1080x1010 area (keep content inside x 60-1020, y 90-900; the caption sits at y 940 and the speaker
 window starts at 1010); a "graphic" draws on the full 1080x1920 frame (keep y 160-1380; the caption sits around y 1500).
 STYLE (the reference reel; see the EXAMPLE file, which is exactly the quality wanted): white Card (radius 44-90, soft shadow) on a light background, vector
-icons drawn inline in SVG, CORAL accents (coralText for big Persian words in NASKH), INK text in FA (the Doran face, 500-900; key words NASKH = Doran 800-900), Tag pills, Pop entries with a small
+icons drawn inline in SVG, CORAL accents (CORAL / coralText are THIS film's accent colour, whatever hue it has: never write a literal coral, orange or red colour for an accent, use CORAL, CORAL2 and coralText; coralText for big Persian words in NASKH), INK text in FA (the Doran face, 500-900; key words NASKH = Doran 800-900), Tag pills, Pop entries with a small
 rotation, useFloat idle drift, springs (useSp), numbers in Persian digits via fa(). Persian text needs direction:'rtl' and whiteSpace:'nowrap' (size it to
 fit). Never use images, fonts, network or packages beyond the header. Keep it light to render (no huge blur, at most ~120 svg elements per graphic).
 Every name you use must be imported in the header or defined by you; give helper components a G_<name>_ prefix so graphics never clash.
@@ -529,7 +544,8 @@ def build_data(p: Plan, cut: dict, face: list[float], face_y: float, size: tuple
         S.append({"t": round(max(0.0, start(c.at) + max(-2.0, min(1.0, c.offset))), 3), "f": c.f, "v": max(0.1, min(1.0, c.v))})
     S.sort(key=lambda x: x["t"])
     return {"total": total, "fps": FPS, "beats": beats, "caps": C, "sfx": S, "cuts": cut["cuts"], "face": face, "faceStep": 0.2, "faceY": round(face_y, 1),
-            "faceDx": 0, "video": {"w": size[0], "h": size[1]}, "kw": {str(w["i"]): w["s"] for w in cut["words"]}}
+            "faceDx": 0, "video": {"w": size[0], "h": size[1]}, "kw": {str(w["i"]): w["s"] for w in cut["words"]},
+            **({"accent": film_color.kit_theme(p.accent)} if p.accent else {})}
 
 
 OUTRO = 3.2          # seconds of the logo ending after the last word
@@ -553,22 +569,39 @@ def brand_data(brand: dict | None) -> dict:
     return out if (out["name"] or out["logo"]) else {}
 
 
-def with_brand(data: dict, brand: dict) -> dict:
-    if not brand:
+CTA_SECS = 3.8       # seconds of the call-to-action card after the last word (before the logo ending)
+
+
+def with_brand(data: dict, brand: dict, cta: str = "", picks: dict | None = None, wordmark: bool = False) -> dict:
+    """The endings after the last word: the person's call to action (what the person asked for, shown as a card), then the logo ending."""
+    cta = str(cta or "").strip()[:220]
+    if not brand and not cta:
         return data
     content = data["total"]
-    extra = OUTRO if brand.get("logo") else 0.0
+    cta_len = CTA_SECS if cta else 0.0
+    wordmark = bool(wordmark and brand and not brand.get("logo") and (brand.get("name") or brand.get("title")))      # no logo file: the name itself is the logo ending
+    extra = OUTRO if ((brand or {}).get("logo") or wordmark) else 0.0
     sfx = list(data["sfx"])
+    if cta_len:
+        sfx.append({"t": round(content + 0.1, 3), "f": "pop", "v": 0.5})
     if extra:
-        sfx += [{"t": round(content + 0.05, 3), "f": "riser", "v": 0.5}, {"t": round(content + 1.25, 3), "f": "sparkle", "v": 0.6}]
-    return {**data, "total": round(content + extra, 3), "sfx": sfx,
-            "brand": {"name": brand["name"], "title": brand["title"], "logo": "logo.png" if brand.get("logo") else "", "dark": brand["dark"], "at": content}}
+        sfx += [{"t": round(content + cta_len + 0.05, 3), "f": "riser", "v": 0.5}, {"t": round(content + cta_len + 1.25, 3), "f": "sparkle", "v": 0.6}]
+    out = {**data, "total": round(content + cta_len + extra, 3), "sfx": sfx}
+    if cta_len:
+        picks = picks or {}
+        out["cta"] = {"text": cta, "at": content, "dur": cta_len, "style": picks.get("cta_style") or "card",
+                      **({"lead": picks["lead"]} if picks.get("lead") else {}), **({"tail": picks["tail"]} if picks.get("tail") else {})}
+    if brand:
+        out["brand"] = {"name": brand["name"], "title": brand["title"], "logo": "logo.png" if brand.get("logo") else "", "dark": brand["dark"], "at": round(content + cta_len, 3),
+                        "motion": ((picks or {}).get("logo_motion") or "ring") if not wordmark else (((picks or {}).get("logo_motion") or "slam") if (picks or {}).get("logo_motion") not in (None, "ring") else "slam"),
+                        **({"wordmark": True} if wordmark else {})}
+    return out
 
 
 def project(work: Path, data: dict, graphics_tsx: str, logo: str = "") -> Path:
     src = work / "src"
     src.mkdir(parents=True, exist_ok=True)
-    for name in ("ui.tsx", "overlays.tsx", "Edit.tsx", "Root.tsx", "index.ts"):
+    for name in ("ui.tsx", "overlays.tsx", "Edit.tsx", "Endings.tsx", "Root.tsx", "index.ts"):
         shutil.copy2(KIT / "src" / name, src / name)
     shutil.copy2(cm.KIT / "render.mjs", work / "render.mjs")
     shutil.copy2(cm.KIT / "tsconfig.json", work / "tsconfig.json")
@@ -739,6 +772,7 @@ def render_video(work: Path, video_out: Path, *, render_cloud: Callable[[Path, P
         if rendered:
             note("render", "رندر ابری (RunPod) انجام شد", "done")
     if not rendered:
+        note("render", "دارم ویدیو را روی سرور خودمان رندر می‌کنم")
         def line(text: str) -> None:
             if text.startswith("PROGRESS"):
                 try:
@@ -783,7 +817,7 @@ def save_checkpoint(work: Path, fp: str, ck: dict, **parts) -> None:
 
 def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, progress: Callable[[int, str], None], cancelled: Callable[[], bool],
          render_cloud: Callable[[Path, Path], bool] | None = None, music: Callable[[str, float], Path | None] | None = None, context: str = "",
-         brand: dict | None = None) -> dict:
+         brand: dict | None = None, accent: str = "") -> dict:
     """The reel into `out`. Raises on failure (the caller falls back to the previous talking engine)."""
     code_model = cm.balanced_model()
     if code_model:
@@ -799,16 +833,28 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
         raise ValueError("the transcript has too few words")
     note("engine", "موتور «تاکینگ کلاد»: برش پرش‌دار، کادر روی صورت، زیرنویس کلمه‌به‌کلمه و موشن‌گرافیک‌هایی که این ویدیو لازم دارد", "done")
     note("plan", f"تدوینگر (Opus) دارد متن {len(words)} کلمه‌ای را می‌خواند و beatها، چیدمان‌ها، کلمه‌های کلیدی و گرافیک‌های لازم را تعیین می‌کند")
-    fp = fingerprint(video, words, context)
+    fp = fingerprint(video, words, "")                  # the request text is NOT part of it: an edit (a call to action, a colour, a logo) keeps the plan and the written graphics
     ck = load_checkpoint(work, fp)
     if ck.get("plan"):
         p = Plan.model_validate(ck["plan"])
         note("plan", "ادامه از ساخت قبلی: برنامه و گرافیک‌های نوشته‌شده دوباره ساخته نمی‌شوند", "done")
     else:
         progress(18, "دارم تدوین و گرافیک‌ها را برنامه‌ریزی می‌کنم.")
-        p = _waiting(progress, 18, "دارم تدوین و گرافیک‌ها را برنامه‌ریزی می‌کنم", lambda: plan(words, context))
+        colors = film_color.footage_colors(video)
+        p = _waiting(progress, 18, "دارم تدوین و گرافیک‌ها را برنامه‌ریزی می‌کنم", lambda: plan(words, context, colors=colors))
+        if not p.accent:
+            p.accent = film_color.fallback_accent(colors, str(work))
         save_checkpoint(work, fp, ck, plan=p.model_dump(), code={}, cut=None, rendered=False)
     drops = set(p.drop) | auto_drops(words)
+    chosen = film_color.clean_hex(accent)
+    if chosen:                                                     # the person's colour wins; ONLY the colour changes: the plan, the written graphics and the cut are kept
+        if p.accent != chosen:
+            p.accent = chosen
+            save_checkpoint(work, fp, ck, plan=p.model_dump(), rendered=False)
+            ck["rendered"] = False
+        note("plan", f"رنگ این فیلم: {film_color.color_name(chosen)} ({chosen}) — انتخاب شما", "done")
+    elif p.accent:
+        note("plan", f"رنگ این فیلم: {film_color.color_name(p.accent)} (از رنگ‌های خود ویدیو و حال‌وهوای موضوع انتخاب شد)", "done")
     note("plan", f"برنامه آماده شد: {len(p.beats)} beat، {len(p.graphics)} گرافیک، {len(drops)} کلمهٔ اضافه حذف می‌شود", "done",
          "\n".join(f"{b.at}: {b.layout}{' · ' + b.graphic if b.graphic else ''} — {' '.join(w['t'] for w in words[b.at:b.at + 6])}" for b in p.beats))
     (work / "plan.json").write_text(p.model_dump_json(indent=1), encoding="utf-8")
@@ -850,11 +896,17 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
     built: list[tuple[str, Path]] = []
     mark = brand_data(brand)
     logo = mark.get("logo", "")
-    sign = json.dumps({k: mark.get(k) for k in ("name", "title", "dark")} | {"logo": Path(logo).stat().st_size if logo else 0}, sort_keys=True)
+    cta_text = str((brand or {}).get("cta") or "")
+    picks: dict = {}
+    if cta_text or logo:                                                  # the endings' style is chosen for THIS video once, and kept on every later render
+        from creative import endings
+        picks = endings.choose(" ".join(w["t"] for w in words)[:1200], cta_text, mark.get("name", ""), fp, ck.get("endings"))
+        save_checkpoint(work, fp, ck, endings=picks)
+    sign = json.dumps({k: mark.get(k) for k in ("name", "title", "dark")} | {"logo": Path(logo).stat().st_size if logo else 0, "cta": cta_text, "picks": picks}, sort_keys=True)
     if mark:
         note("brand", ("اسم «" + mark["name"] + "» " if mark["name"] else "") + ("و لوگوی شما پایین ویدیو می‌نشیند و آخر ویدیو لوگو از پایین به وسط می‌آید"
                                                                              if logo else "پایین ویدیو می‌نشیند"), "done")
-    data = with_brand(build_data(p, cut, face, face_y, size), mark)
+    data = with_brand(build_data(p, cut, face, face_y, size), mark, cta_text, picks)
     for attempt in range(4):
         missing = [n for n in names if n not in code]
         if missing and attempt < 3:
@@ -865,7 +917,7 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
                     b.graphic, b.layout = None, "full"
         names = [n for n in names if n in code]
         p.graphics = [g for g in p.graphics if g.name in names]
-        data = with_brand(build_data(p, cut, face, face_y, size), mark)
+        data = with_brand(build_data(p, cut, face, face_y, size), mark, cta_text, picks)
         source = graphics_file(p, code)
         project(work, data, source, logo)
         note("build", "دارم پروژه را می‌سازم و از هر beat عکس می‌گیرم")
@@ -957,4 +1009,4 @@ def make(video: Path, transcript: dict, work: Path, out: Path, *, note: Note, pr
                     "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)], check=True, timeout=600)
     note("mix", f"صدا میکس شد ({len(data['sfx'])} افکت{'، با موسیقی' if bed else ''}، ۱۴- LUFS)", "done")
     (work / "checkpoint.json").unlink(missing_ok=True)              # a finished reel: the next render of this video is a fresh one
-    return {"output": out, "duration": data["total"], "beats": len(data["beats"]), "graphics": len(code)}
+    return {"output": out, "duration": data["total"], "beats": len(data["beats"]), "graphics": len(code), "accent": p.accent}

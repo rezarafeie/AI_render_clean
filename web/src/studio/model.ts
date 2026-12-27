@@ -29,6 +29,10 @@ export interface ActivityStep {
   detail?: string;
   /** A playable file of this step (the narration take), shown in its log. */
   audioSrc?: string;
+  /** Pictures and clips this step made (a character pose, a scene clip), shown under the step as they arrive. */
+  media?: { src: string; kind: "image" | "video" }[];
+  /** The same, as the server wrote them (paths in the chat folder); the card turns them into addresses. */
+  mediaPaths?: string[];
   /** What came back from the step's model call (when it has returned), and the numbers about the call. */
   response?: string;
   run?: { model?: string; inputTokens?: number; outputTokens?: number; latencyMs?: number; elapsedSeconds?: number; error?: string };
@@ -82,13 +86,26 @@ export function publicAssistantText(text: string): string {
 
 export const TOOL_LABELS: Record<string, string> = {
   analyze_talking_reel: "تحلیل ویدیو",
+  conversation_response: "آماده‌سازی پاسخ به شما",
+  editing_agent: "طراحی نقشهٔ تدوین",
+  motion_graphic_planner: "برنامه‌ریزی موشن‌گرافیک‌ها",
+  request_understanding: "درک درخواست شما",
+  grounding: "خواندن پیوست‌ها، لینک‌ها و درخواست",
+  reference_download: "دریافت ویدیوی رفرنس از لینک",
+  reference_analysis: "تحلیل ویدیوی رفرنس",
+  reference_style_analysis: "توصیف سبک بصری رفرنس",
+  reference_frame_review: "بررسی فریم‌به‌فریم رفرنس",
+  edit: "شروع تدوین",
+  clip_cut: "جدا کردن بخش از ویدیوی بلند",
+  cloud_render: "رندر روی سرور ابری",
+  pro_inbox: "پیام شما به عامل رسید",
   localize_video: "بررسی گفتار و زیرنویس",
   inspect_url: "خواندن صفحه",
   create_storyboard: "طراحی استوری‌بورد",
   generate_visual_assets: "آماده‌سازی دارایی‌های تصویری",
   cancel_operation: "توقف پردازش",
   creative_direction: "طراحی ایدهٔ تدوین",
-  understanding_request: "بررسی درخواست شما",
+  understanding_request: "تشخیص نوع ویدیو و موتور ساخت",
   creative_brief: "بررسی هدف و محتوا",
   creative_concepts: "بررسی ایده‌های تدوین",
   creative_review: "ارزیابی ایده‌ها",
@@ -133,7 +150,7 @@ export const STAGE_LABELS: Record<string, string> = {
   "planning visual beats": "طراحی بخش‌های تصویری", "finding pictures": "انتخاب تصاویر مکمل",
   "building motion graphics": "ساخت موشن‌گرافیک", "reviewing motion graphics": "بازبینی موشن‌گرافیک",
   "improving motion graphics": "اصلاح موشن‌گرافیک", queued: "در صف شروع", pending: "طراحی برنامهٔ تدوین",
-  "directing the edit": "طراحی ایدهٔ تدوین"
+  "directing the edit": "طراحی ایدهٔ تدوین", transcript: "آماده شدن گفتار", engine: "انتخاب موتور تدوین", plan: "نقشهٔ لحظه‌ها و گرافیک‌ها"
 };
 const RENDER_STAGE_LABELS: Record<string, string> = {
   "rendering source preparation": "تبدیل فرمت و آماده‌سازی ویدیو", "rendering captions": "آماده‌سازی زیرنویس و تیتر",
@@ -155,14 +172,25 @@ export const isRenderStage = (stage: unknown) => stageKey(stage).startsWith("ren
 function stepLabel(event: StudioEvent): string {
   const { tool, stage, message } = event.data;
   if (event.type === 'tool.failed' && message === 'یکی از گزینه‌های همین مرحله را انتخاب کنید.') return 'منتظر انتخاب شما';
+  if (tool === "reference_frame_review" || tool === "reference_download") {     // these say which frames / which network: more than the fixed title
+    const said = presentable(message) || "";
+    const range = said.match(/فریم‌های [۰-۹0-9]+ تا [۰-۹0-9]+ از [۰-۹0-9]+/);
+    if (range) return `بررسی ${range[0]} رفرنس`;
+    const site = said.match(/از (اینستاگرام|یوتیوب|تیک‌تاک|ویمئو|ایکس|فیسبوک)/);
+    if (site) return `دریافت ویدیوی رفرنس ${site[0]}`;
+  }
   if (tool && TOOL_LABELS[tool]) return TOOL_LABELS[tool];
   const known = STAGE_LABELS[stageKey(stage)] || stageText(stage) || STAGE_LABELS[String(message || "").toLocaleLowerCase().replace(/[._-]+/g, " ")] || stageText(message);
   if (known) return known;
-  if (event.type === "agent.thinking_summary") return "بررسی درخواست شما";
+  if (event.type === "agent.thinking_summary") return "سنجیدن درخواست با امکانات استودیو";
   if (event.type === "storyboard.ready") return "استوری‌بورد آماده است";
   if (event.type === "tool.failed") return "این مرحله نیاز به بررسی دارد";
   const said = presentable(message) || "";
-  if (said && said.length <= 70) return said;                               // the step's own description beats a generic word; English wording is never shown
+  if (said && said !== WORKING_NOTE) {                                      // the step's own description beats a generic word; English wording is never shown
+    if (said.length <= 70) return said;
+    const head = said.slice(0, 64).replace(/\s+\S*$/, "");                  // a long description: its first words, not a generic title
+    if (head.length >= 12) return head + "…";
+  }
   return GENERIC_STEP;
 }
 
@@ -492,7 +520,10 @@ export function buildTimeline({ messages, events, projects, pending, processing,
   // may have landed above later messages (a re-render started after others), and the finished video must appear at the bottom, not where the
   // first render once was. A running card's clock starts at the request that started this run.
   const phaseOf = (item: TimelineItem) => renderView(projects.find(project => project.id === (item as { projectId: string }).projectId)).phase;
-  const cards = filtered.filter(item => item.kind === "render" && !item.version && phaseOf(item) !== "idle");
+  // A finished card whose completion was seen in the events stays on ITS message: later edits and messages follow below it (the card is that version's message).
+  // Only a running card, or one whose completion was never seen here (a project opened from history), goes to the bottom.
+  const isLive = (item: TimelineItem) => ["queued", "rendering", "finalizing"].includes(phaseOf(item));
+  const cards = filtered.filter(item => item.kind === "render" && !item.version && phaseOf(item) !== "idle" && (isLive(item) || !(item as { done?: number }).done));
   if (cards.length) {
     const updated = (item: TimelineItem) => parseTime(projects.find(project => project.id === (item as { projectId: string }).projectId)?.updated_at || "");
     const latest = cards.reduce((best, item) => updated(item) >= updated(best) ? item : best);

@@ -378,6 +378,10 @@ async def film_start(claims: dict, args: dict) -> dict:
     from app.studio_store import repo
     cid, user = claims["cid"], str(claims["user"])
     kind = str(args.get("kind") or "motion").strip().lower()
+    from pathlib import Path as _P
+    _paused = _P("/app/job_data/motion_paused")          # same switch as the chat's motion start (studio_orchestrator._start_motion_graphic)
+    if _paused.exists() and user not in {x.strip() for x in _paused.read_text(errors="ignore").replace("\n", ",").split(",") if x.strip()}:
+        raise ValueError("motion films are paused for now while their quality is being fixed; tell the person kindly (in their language) and offer editing, subtitles or dubbing instead")
     if kind not in FILM_KINDS:
         raise ValueError(f"kind must be one of {', '.join(sorted(FILM_KINDS))}")
     request = str(args.get("request") or "").strip()
@@ -400,7 +404,12 @@ async def film_start(claims: dict, args: dict) -> dict:
     context = str(args.get("context") or "")[:9000]
     style = str(args.get("style") or "")[:2000]
     photos = await asyncio.to_thread(_page_photos, cid, user, request + "\n" + context)
-    record = await asyncio.to_thread(mg.create, cid, user, request, context, style, state_.get("voice_id", ""), state_.get("voice_style", ""),
+    from brain import localize as voices
+    voice_id = state_.get("voice_id", "") or await asyncio.to_thread(voices.narrator_for, request + "\n" + context, user)   # «کلون صدای من» = the person's own clone
+    if not voice_id and voices.my_voice_requested(request + "\n" + context):
+        raise ValueError("the request asks for the person's own cloned voice, but this account has no cloned voice yet: tell the person to make one "
+                         "(Settings → Voice clone) and stop; never narrate with a default voice instead")
+    record = await asyncio.to_thread(mg.create, cid, user, request, context, style, voice_id, state_.get("voice_style", ""),
                                      attachments=attachments, photos=photos or None)
     if record.get("engine") != "claude":
         raise ValueError("the studio's film engines are switched off on this server; build the film by hand")

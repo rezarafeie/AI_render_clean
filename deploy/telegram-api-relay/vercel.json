@@ -4,6 +4,10 @@
     {
       "source": "/api/elevenlabs/:path*",
       "destination": "/api/elevenlabs?path=:path*"
+    },
+    {
+      "source": "/api/managed/:path*",
+      "destination": "/api/managed?path=:path*"
     }
   ],
   "functions": {
@@ -35,6 +39,9 @@
       "maxDuration": 120
     },
     "api/anthropic.js": {
+      "maxDuration": 300
+    },
+    "api/managed.js": {
       "maxDuration": 300
     }
   }

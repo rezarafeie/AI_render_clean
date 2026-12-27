@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import math
 import os
@@ -220,6 +221,11 @@ def register_provider(name: str, adapter: ProviderAdapter) -> None:
 
 def get_provider(name: str) -> ProviderAdapter:
     """Images come from the AI router (its image routes) or, in tests, the local fixture: there is no direct provider."""
+    if name == "jarvis":
+        # Jarvis direct (brain/jarvis_media.py): the character engine asks for it by name; it needs only the Jarvis key, not the router's image routes.
+        if not _registry["jarvis"].has_key:
+            raise RuntimeError("The Jarvis API key is not configured; nothing was requested")
+        return _registry["jarvis"]
     if name != "local_fixture":
         from .lm_gateway import configured
         if not configured():
@@ -277,5 +283,60 @@ class GatewayImageProvider(ProviderAdapter):
                                      cost_usd=still.cost_usd,source='lm_gateway_image_motion',metadata=still.metadata)
 
 
+class JarvisMediaProvider(ProviderAdapter):
+    """Jarvis direct: pictures (generate and edit from a reference) and MiniMax H3 video. See brain/jarvis_media.py for the never-pay-twice rules."""
+    name = "jarvis"
+
+    @property
+    def has_key(self):
+        from . import jarvis_media
+        return jarvis_media.configured()
+
+    @property
+    def capabilities(self):
+        return ["image", "image_edit", "video", "image_to_video"]
+
+    @staticmethod
+    def _picture(path, source, aspect):
+        from PIL import Image
+        with Image.open(path) as image:
+            width, height = image.size
+        return MediaResult(file_path=str(path), source=source, cost_usd=None, width=width, height=height, generation_id=Path(path).stem,
+                           metadata={"aspect": aspect})
+
+    @staticmethod
+    def _clip(path, source, aspect, model):
+        width = height = 0
+        duration = 0.0
+        try:
+            out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
+                                  "-of", "json", str(path)], capture_output=True, text=True, timeout=30).stdout
+            info = json.loads(out or "{}")
+            stream = (info.get("streams") or [{}])[0]
+            width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
+            duration = float((info.get("format") or {}).get("duration") or 0)
+        except Exception:
+            pass
+        return MediaResult(file_path=str(path), source=source, cost_usd=None, width=width, height=height, duration_s=duration, fps=24,
+                           generation_id=Path(path).stem, metadata={"aspect": aspect, "model": model})
+
+    def generate_image(self, prompt, aspect, output_dir):
+        from . import jarvis_media
+        return self._picture(jarvis_media.generate_image(prompt, output_dir, aspect=aspect), "jarvis_image", aspect)
+
+    def edit_image(self, reference, prompt, aspect, output_dir):
+        from . import jarvis_media
+        return self._picture(jarvis_media.edit_image(reference, prompt, output_dir, aspect=aspect), "jarvis_image_edit", aspect)
+
+    def generate_video(self, prompt, duration, aspect, output_dir):
+        from . import jarvis_media
+        return self._clip(jarvis_media.text_to_video(prompt, output_dir, seconds=duration, aspect=aspect), "jarvis_video", aspect, jarvis_media.video_model())
+
+    def image_to_video(self, image, prompt, duration, aspect, output_dir):
+        from . import jarvis_media
+        return self._clip(jarvis_media.image_to_video(image, prompt, output_dir, seconds=duration, aspect=aspect), "jarvis_video", aspect, jarvis_media.video_model())
+
+
+register_provider('jarvis',JarvisMediaProvider())
 register_provider('lm_gateway',GatewayImageProvider())
 register_provider("local_fixture", LocalFixtureProvider())

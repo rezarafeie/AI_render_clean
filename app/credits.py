@@ -1,8 +1,11 @@
 """Token credits: every person has a balance of weighted tokens and every model call takes from it.
 
-Unit: one input token of Claude Opus = 1 credit. Each model has a weight for input, output, cached-read and cache-write tokens
-(output costs more than input, a cache hit costs less), kept in an editable table (administrator page → «اعتبار»).
-Media calls that report no tokens (image, speech, video, transcription) cost a flat number of credits per call.
+Unit: what a credit is sold for (user, 2026-12-27): 5,000,000 credits = 1,000,000 toman. Every engine is charged the same way:
+credits = what the call cost us in toman x `markup` / the price of one credit. What it cost us is
+* Jarvis: it sells token packs, so its own token count (input with the cache in full + output) x the price of its pack;
+* everyone else (Claude Managed Agents, ElevenLabs, Google, AvalAI, OpenAI...): dollars x the dollar rate. The dollars are the reported price, or the
+  tokens x the weights table (1.0 = $4 per million, one Opus input token; output, cached-read and cache-write apart), or a flat fee per media call.
+The rates, the weights and the markup are settings (administrator page → «اعتبار»).
 
 Rules (decided by the owner):
 * a NEW request is refused when the balance is not above zero (`require`), with a clear Persian message and a buy button;
@@ -37,7 +40,11 @@ log = logging.getLogger(__name__)
 DEFAULT_SETTINGS = {
     "initial_grant": 1_000_000,
     "enforce": True,
-    # weights: credits per token. 1.0 = one Opus input token. Keys are matched as a substring of the normalised model name (longest wins).
+    "markup": 2,                                   # every engine: $1 spent takes $2 of credit
+    "usd_toman": 300_000,                          # one dollar
+    "jarvis_toman_per_million": 117_647,           # 8.5 million Jarvis tokens = 1,000,000 toman
+    "credit_toman_per_million": 200_000,           # the starter package: 5,000,000 credits = 1,000,000 toman
+    # weights: price per token. 1.0 = $4 per million, one Opus input token. Keys are matched as a substring of the normalised model name (longest wins).
     "weights": {
         "claude_opus": {"in": 1.0, "out": 5.0, "cache": 0.1, "write": 1.25},
         "claude_sonnet": {"in": 0.75, "out": 3.75, "cache": 0.075, "write": 0.94},
@@ -64,7 +71,11 @@ DEFAULT_PACKAGES = [
 MEDIA_ENDPOINTS = {"image", "speech", "video", "transcription", "embeddings", "audio"}
 KINDS = {"usage", "initial", "grant", "purchase", "admin", "refund"}
 
-USD_PER_CREDIT = 4 / 1_000_000          # one credit = one Opus input token = $4 per million
+PRO_ROUTES = {"pro_agent", "elevenlabs_mcp"}
+PRO_OPUS_CACHE = 0.05                   # what Anthropic itself charges for an Opus cache read ($0.20 per million), as a share of one input token
+USD_PER_WEIGHT = 4 / 1_000_000          # weight 1.0 = one Opus input token = $4 per million
+JARVIS_IMAGE_TOMAN = 4_343               # a picture on the Jarvis price list (2026-12), when the call carries no price of its own
+RATES = ("markup", "usd_toman", "jarvis_toman_per_million", "credit_toman_per_million")
 
 EXHAUSTED_MESSAGE = "اعتبار شما تمام شده است. برای ادامه، اعتبار بخرید یا افزایش دهید."
 
@@ -112,7 +123,7 @@ def settings(fresh: bool = False) -> dict:
     except Exception:
         log.exception("could not read the credit settings; using defaults")
     value = copy.deepcopy(DEFAULT_SETTINGS)
-    for key in ("initial_grant", "enforce"):
+    for key in ("initial_grant", "enforce", *RATES):
         if key in saved: value[key] = saved[key]
     for key in ("weights", "per_call"):
         if isinstance(saved.get(key), dict): value[key] = {**value[key], **saved[key]}
@@ -145,8 +156,44 @@ def weight_for(model, table: dict | None = None) -> tuple[str, dict]:
     return (best, table["weights"][best]) if best else ("default", table["default"])
 
 
+def is_jarvis(record: dict) -> bool:
+    """Jarvis sells token packs, not dollars. Its calls name it as the provider, or carry its own way of writing a model (CLAUDE_OPUS_5_5)."""
+    if str(record.get("route") or "") in PRO_ROUTES: return False
+    names = [str(record.get(key) or "") for key in ("provider", "routed_via", "transport", "actual_model", "requested_model")]
+    if any("jarvis" in name.lower() for name in names): return True
+    return not names[0] and bool(re.fullmatch(r"[A-Z][A-Z0-9]*(_[A-Za-z0-9]+)+", names[3] or names[4]))
+
+
+def credits_per_usd(table: dict | None = None) -> float:
+    """How many credits one dollar of our own cost takes (300,000 toman x 2 / 0.2 = 3,000,000)."""
+    table = table or settings()
+    return float(table["usd_toman"]) * max(1.0, float(table["markup"])) * 1_000_000 / float(table["credit_toman_per_million"])
+
+
 def compute(record: dict, table: dict | None = None) -> dict:
-    """The cost of one audited call: {"credits": n, "unit": ..., "breakdown": {...}}. Pure; no I/O except the (cached) settings."""
+    """The cost of one audited call: {"credits": what the person pays, "unit": ..., "usd": what it cost us, "breakdown": {...}}. The same rule for every engine."""
+    table = table or settings()
+    base = _compute(record, table)
+    if base["credits"] <= 0:
+        return {**base, "usd": 0.0}
+    dollar = float(table["usd_toman"])
+    if record.get("cost_toman"):                                 # a picture or clip with its own price in toman
+        toman = float(record["cost_toman"])
+    elif base["unit"] == "token" and is_jarvis(record):
+        tin, tout = int(record.get("input_tokens") or 0), int(record.get("output_tokens") or 0)
+        tokens = tin + tout * (6 if record.get("usage_estimated") else 1)      # Jarvis's own input count already holds the output five times; our estimate does not
+        toman = tokens * float(table["jarvis_toman_per_million"]) / 1_000_000
+    elif base["breakdown"].get("kind") == "image" and base["breakdown"].get("per_call") and is_jarvis(record):
+        toman = JARVIS_IMAGE_TOMAN
+    else:
+        toman = base["credits"] * USD_PER_WEIGHT * dollar
+    markup = max(1.0, float(table["markup"]))
+    usd = toman / dollar
+    return {"credits": math.ceil(round(usd * credits_per_usd(table), 3)), "unit": base["unit"], "usd": usd, "breakdown": {**base["breakdown"], "markup": markup, "own_toman": round(toman, 1)}}
+
+
+def _compute(record: dict, table: dict | None = None) -> dict:
+    """What a call costs at the dollar list prices, in weight units ($4 per million). Pure; no I/O except the (cached) settings."""
     table = table or settings()
     model = record.get("actual_model") or record.get("requested_model")
     endpoint = str(record.get("endpoint") or "")
@@ -156,6 +203,9 @@ def compute(record: dict, table: dict | None = None) -> dict:
     if tin is None and tout is None:
         if record.get("status") != "success":
             return {"credits": 0, "unit": "none", "breakdown": {}}
+        if record.get("transport") in {"jarvis-media", "managed-agents"} and record.get("cost"):
+            credits = float(record["cost"]) / USD_PER_WEIGHT                    # it carries its real price
+            return {"credits": credits, "unit": "call", "breakdown": {"usd": record["cost"], "kind": record.get("route") or "media"}}
         kind = "speech" if route == "audio" or "speech" in endpoint else "image" if "image" in route or "image" in endpoint else \
             "transcription" if "transcri" in route or "transcri" in endpoint else "embeddings" if "embedding" in endpoint else \
             "video" if "video" in route and "understanding" not in route else None
@@ -164,6 +214,7 @@ def compute(record: dict, table: dict | None = None) -> dict:
         flat = int(table["per_call"].get(kind or "default", table["per_call"]["default"]))
         return {"credits": flat, "unit": "call", "breakdown": {"per_call": flat, "kind": kind or "default"}}
     key, w = weight_for(model, table)
+    if route == "pro_agent" and key == "claude_opus": w = {**w, "cache": min(w["cache"], PRO_OPUS_CACHE)}
     tin, tout = int(tin or 0), int(tout or 0)
     read, write = int(record.get("cache_read_tokens") or 0), int(record.get("cache_write_tokens") or 0)
     fresh = max(0, tin - read - write)
@@ -261,7 +312,7 @@ def charge(record: dict) -> None:
         record["credits"] = cost["credits"]
         record["credit_breakdown"] = cost["breakdown"]
         if record.get("cost") is None and cost["unit"] == "token" and cost["credits"] > 0:
-            record["cost"] = round(cost["credits"] * USD_PER_CREDIT, 6)      # the gateway reports no price: an estimate from the weights table
+            record["cost"] = round(cost["usd"], 6)      # the gateway reports no price: what we work out it cost us
             record["cost_estimated"] = True
         user_id = record.get("user_id")
         if cost["credits"] <= 0 or not _usable(user_id):

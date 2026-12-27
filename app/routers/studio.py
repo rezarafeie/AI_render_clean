@@ -485,6 +485,7 @@ async def get_conversation(request: Request, conversation_id: str, messages: Opt
         def pro_usage(r):
             # The whole run: the agent's own calls and the engines' calls it started (the ledger), not only the agent's messages.
             state = {k: (r["data"].get("pro") or {}).get(k) for k in ("spent_credits", "budget_credits", "turns", "calls")}
+            state["elevenlabs_credits"] = (r["data"].get("managed") or {}).get("eleven_credits")
             used = ledger.get(r["id"]) or {}
             if used.get("credits", 0) > int(state.get("spent_credits") or 0):
                 state["agent_credits"] = state.get("spent_credits")
@@ -708,7 +709,7 @@ async def delete_conversation(request: Request, conversation_id: str):
     except studio_files.Busy as exc: raise HTTPException(409, str(exc))
 
 
-@router.get("/conversations/{conversation_id}/attachments/{attachment_id}")
+@router.api_route("/conversations/{conversation_id}/attachments/{attachment_id}", methods=["GET", "HEAD"])  # HEAD: the chat picks image/video/audio from its content type
 async def get_attachment(request: Request, conversation_id: str, attachment_id: str):
     try:
         user = _user(request)
@@ -749,9 +750,8 @@ async def send_message(request: Request, conversation_id: str, body: MessageCrea
                 # A message while Pro works is not refused: it joins the running session (the agent reads it at its next step).
                 await repo.get_attachments(body.attachment_ids, conversation_id, user_key, restore_media=False)
                 message = await repo.add_message(conversation_id, user_key, "user", body.content.strip(), body.attachment_ids, agent_mode="pro")
-                pro_state = dict(running["data"].get("pro") or {})
-                pro_state["inbox"] = list(pro_state.get("inbox") or []) + [{"text": body.content.strip()[:4000], "attachment_ids": list(body.attachment_ids or [])}]
-                await agent_store.update(running["id"], user_key, patch={"pro": pro_state})
+                added = {"text": body.content.strip(), "attachment_ids": list(body.attachment_ids or [])}
+                await agent_store.update(running["id"], user_key, patch=lambda data: {"pro": {**(data.get("pro") or {}), "inbox": list((data.get("pro") or {}).get("inbox") or []) + [added]}})
                 await repo.emit(conversation_id, "tool.progress", {"tool": "pro_inbox", "stage": "pro", "message": "پیام شما به Pro رسید؛ بعد از قدم فعلی اعمالش می‌کند.",
                                                                 "agent_mode": "pro", "run_id": running["id"]})
                 message["agent_run_id"] = running["id"]
@@ -1191,7 +1191,17 @@ async def project_output(request: Request, project_id: str, candidate: bool = Fa
         path = job.dir / "exports" / name if job and name else None
     if path is None: raise HTTPException(404, "output is not ready")
     from app.media_archive import serve
-    return await asyncio.to_thread(serve, request, path, user, media_type="video/mp4", filename=path.name)
+    from app import output_names
+    hook = ""
+    if project["engine"] == "talking" and ref:
+        try:
+            from app import talking_reel
+            hook = talking_reel.load(job.dir).get("hook") or ""
+        except Exception:
+            hook = ""
+    version = int((re.search(r"_v(\d+)\.mp4$", path.name) or [0, 0])[1] or 0)
+    shown = await asyncio.to_thread(lambda: output_names.filename(path.name, hook, project.get("title"), version=version))
+    return await asyncio.to_thread(serve, request, path, user, media_type="video/mp4", filename=shown)
 
 
 @router.get('/projects/{project_id}/outputs')
@@ -1848,6 +1858,19 @@ async def motion_snapshot(request: Request, motion_id: str, n: int):
     if not path.is_file():
         raise HTTPException(404, "snapshot not ready")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+
+
+@router.get("/motion/{motion_id}/step-media")
+async def motion_step_media(request: Request, motion_id: str, path: str):
+    """A picture or clip a step of this film made (a character pose, a scene clip), from the chat's own folder; only its media folders are served."""
+    directory = _motion_dir(request, motion_id)
+    chat = directory.parent.parent.resolve()
+    target = (chat / path).resolve()
+    if (not str(target).startswith(str(chat) + "/") or target.relative_to(chat).parts[0] not in ("character", "motion")
+            or target.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp", ".mp4"} or not target.is_file()):
+        raise HTTPException(404, "media not found")
+    kind = {".mp4": "video/mp4", ".png": "image/png", ".webp": "image/webp"}.get(target.suffix.lower(), "image/jpeg")
+    return FileResponse(target, media_type=kind, headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/motion/{motion_id}/editable")

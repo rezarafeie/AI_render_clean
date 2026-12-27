@@ -519,7 +519,7 @@ NARRATOR_ALIASES = {
 NARRATOR_ALIASES.update({name.lower(): _gemini.PREFIX + name for name in _gemini.NAMES})          # «گوینده Charon», "voice kore"
 
 
-_MY_VOICE = re.compile(r"با\s+صدای\s*(?:من|خودم)(?![\u0600-\u06ff])|صدای\s*(?:من|خودم)(?![\u0600-\u06ff])|با\s+صدام|\bmy\s+(?:own\s+)?voice\b|صدای\s*کلون", re.I)
+_MY_VOICE = re.compile(r"با\s+صدای\s*(?:من|خودم)(?![\u0600-\u06ff])|صدای\s*(?:من|خودم)(?![\u0600-\u06ff])|با\s+صدام|\bmy\s+(?:own\s+)?(?:cloned\s+)?voice\b|صدای\s*کلون|کلون\s*(?:شده\s*)?(?:ی\s*)?صدا|\bclon(?:ed|e)\s+(?:of\s+)?(?:my\s+)?voice\b|\bvoice\s+clone\b", re.I)
 
 
 def my_voice_requested(text: str) -> bool:

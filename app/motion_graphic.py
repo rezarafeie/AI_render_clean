@@ -155,7 +155,7 @@ def _spoken_words(path: str) -> str:
 # ── records ──────────────────────────────────────────────────────────────────
 
 def create(conversation_id: str, user_key: str, request: str, context: str = "", style: str = "", voice_id: str = "", voice_style: str = "", *, attachments: list[dict] | None = None,
-           photos: list[dict] | None = None) -> dict:
+           photos: list[dict] | None = None, engine_hint: dict | None = None) -> dict:
     from creative import directives
     request, wanted = directives.parse(request)
     if wanted.narrator is not None: voice_id = wanted.narrator
@@ -215,6 +215,24 @@ def create(conversation_id: str, user_key: str, request: str, context: str = "",
             record["vox"] = True                     # «به سبک ووکس»: the paper-collage documentary engine (creative/claude_vox)
     except Exception:
         log.warning("the vox engine could not be checked", exc_info=True)
+    try:
+        from creative import character
+        if record["engine"] == "claude" and character.wanted(request) and not record.get("vox") and record.get("intro") in (None, "story"):
+            # a 3D character (creative/character, its own engine): its own film, or handed to the engine that makes the video (Claude motion, the story intro)
+            motion_words = re.search(r"موشن|motion", request, re.I)
+            record["character_mode"] = "hand_off"            # always composed by the motion directors; the fixed «character film» template is only for chats already made with it
+            record["character_clips"] = not (record.get("intro") == "story" or motion_words)        # a character reel gets moving clips; a motion film or story intro gets poses
+    except Exception:
+        log.warning("the character engine could not be checked", exc_info=True)
+    try:
+        if record["engine"] == "claude" and engine_hint and engine_hint.get("engine"):
+            # the engine the understanding step chose from what the person wants and what they gave (a reel «شبیه این», a mascot picture, their own
+            # words); the word rules above only stand when it gave none
+            from creative import engine_choice
+            footage = next((item for item in attachments or [] if item.get("kind") == "video" and item.get("path")), None)
+            engine_choice.apply(record, engine_choice.Choice.model_validate(engine_hint), footage=footage)
+    except Exception:
+        log.warning("the chosen engine could not be applied; the word rules decide", exc_info=True)
     if attachments:
         from creative.shotcraft_compare import stage_images
         record['image_inputs']=stage_images(directory,ROOT/_safe(user_key)/conversation_id/'attachments',[a for a in attachments if a.get('kind')=='image'])
@@ -323,7 +341,7 @@ def _progress(directory: Path, status: str, progress: int, message: str, *, stag
     return record
 
 
-def _note(directory: Path, key: str, text: str, state: str = "active", detail: str | None = None, request: str | None = None) -> None:
+def _note(directory: Path, key: str, text: str, state: str = "active", detail: str | None = None, request: str | None = None, media: list | None = None) -> None:
     """One line of what is really happening (about this clip's own content). A line with the same key is updated, not repeated.
     `detail` is the exact material of that step (the request, the lines, the choices), shown when the person opens the step."""
     if _cancelled(directory.name):
@@ -346,6 +364,18 @@ def _note(directory: Path, key: str, text: str, state: str = "active", detail: s
             line["detail"] = str(detail)[:3500]
         if request is not None:
             line["request"] = str(request)[:3000]                  # what this step was asked (shown as its request in the chat's step log)
+        if media:
+            # pictures/clips this step made, as paths inside the chat folder (served by /motion/{id}/step-media); shown under the step
+            chat = directory.parent.parent
+            seen = list(line.get("media") or [])
+            for item in media:
+                try:
+                    rel = str(Path(item).resolve().relative_to(chat.resolve()))
+                except (ValueError, OSError):
+                    continue
+                if rel not in seen:
+                    seen.append(rel)
+            line["media"] = seen[-12:]
         if state == "done":
             line["done_at"] = time.time()
         else:
@@ -469,7 +499,7 @@ def _guard(directory: Path, change: str, run_id: int | None = None) -> None:
                 # the run goes on from there by itself instead of showing the person a failure and waiting for «retry».
                 log.warning("motion %s failed (attempt %d of %d); continuing from its saved progress: %s", key, attempt, RESUME_ATTEMPTS, str(exc)[:300])
                 _note(directory, "resume", f"این مرحله کامل نشد ({_public_error(exc)[:160]})؛ از همان جایی که ذخیره شده ادامه می‌دهم (تلاش {attempt + 1} از {RESUME_ATTEMPTS})", "done")
-                for _ in range(30):
+                for _ in range(45 * attempt):               # a provider outage lasts minutes: wait longer each time
                     if _cancelled(key) or not _is_current(key):
                         raise _Cancelled()
                     time.sleep(1)
@@ -582,20 +612,11 @@ def _run(directory: Path, change: str) -> None:
                 # The Vox film keeps its own engine: a failure is shown and «retry» continues from its checkpoint (story, pictures, code), never a classic film.
                 log.exception("vox film %s failed; no fallback to another engine", key)
                 raise
-            if _claude_film_written(directory) and not str(exc).startswith("the film's code did not build"):
-                # The Claude engine already wrote the film's code (and saved it in checkpoint.json): only a later step (render, mix) failed. The film stays on
-                # the Claude engine and fails visibly; retry continues from the saved code instead of restarting on the classic engine.
-                log.exception("claude motion %s failed after its code was written; no fallback to the classic engine", key)
-                raise
-            log.exception("claude motion %s failed; the classic engine takes over", key)
-            _note(directory, "engine-switch", "── ساخت اول (موتور موشن کلاد) کامل نشد؛ از اینجا همه‌چیز از اول با موتور دوم ساخته می‌شود. پیام‌های بالای این خط مربوط به تلاش اول‌اند ──", "done", detail=f"علت: {str(exc)[:600]}")
-            _progress(directory, "writing", 5, "ساخت اول کامل نشد؛ دارم از اول با موتور دوم می‌سازم.", stage="writing")
-            with _lock(key):
-                record = load(directory)
-                record["engine"] = "classic"
-                save(directory, record)
-            if change and not _version(record):
-                change = ""
+            # 2026-12-16 (the owner): a Claude film never restarts on another engine. The old fallback rebuilt everything from zero on the classic engine
+            # (a second plan, a second narration, double the tokens) and gave a worse film. The failure goes up to the resume loop, which continues from
+            # checkpoint.json (direction, narration, art, code); the voice is cached by its text, so it is never read twice.
+            log.exception("claude motion %s failed; continuing on the same engine from its checkpoint", key)
+            raise
     previous = None
     current = _version(record)
     edit = record.get("edit_pending")
@@ -678,11 +699,26 @@ def _run_claude(directory: Path, record: dict, change: str) -> bool:
     def publish_stills(built, lines) -> None:
         _publish_claude_snapshots(directory, built, lines)
 
-    hooks = claude_motion.Hooks(note=lambda key_, text, state="active", detail=None: _note(directory, key_, text, state, detail=detail),
+    hooks = claude_motion.Hooks(note=lambda key_, text, state="active", detail=None, media=None: _note(directory, key_, text, state, detail=detail, media=media),
                                 progress=progress, cancelled=lambda: _cancelled(key), snapshots=publish_stills,
                                 say=lambda text: _assistant(cid, user, text))
+    if record.get("character_mode") == "hand_off":
+        # the character engine makes the character and its poses first; the engine below gets them as the film's real pictures
+        from creative import character
+        try:
+            record = character.hand_off(directory, record, note=lambda key_, text, state="active", detail=None, media=None: _note(directory, key_, text, state, detail=detail, media=media),
+                                        cancelled=lambda: _cancelled(key), clips=bool(record.get("character_clips")))
+        except Exception as exc:
+            log.warning("the character could not be made: %s", str(exc)[:200], exc_info=True)
+            _note(directory, "character", "کاراکتر ساخته نشد؛ فیلم بدون کاراکتر ساخته می‌شود", "done", detail=str(exc)[:300])
+    if record.get("engine_choice", {}).get("reason") and not change:
+        _note(directory, "engine-choice", "انتخاب موتور: " + record["engine_choice"]["reason"], "done")
     try:
-        if record.get("intro") == "story":
+        if record.get("character_mode") == "film":
+            from creative.character import engine as character_engine
+            _note(directory, "engine", "موتور «کاراکتر»: یک کاراکتر سه‌بعدی ثابت در همهٔ صحنه‌ها، هر صحنه یک ژست تازه و یک کلیپ متحرک، کلمهٔ بزرگ روی کلمهٔ نریشن", "done")
+            result = character_engine.build(directory, record, hooks, change=change)
+        elif record.get("intro") == "story":
             # a Story intro is a whole Claude-motion film made for this brand (creative/claude_intro.story_as_film), not the fixed Story template
             from creative import claude_intro
             _note(directory, "engine", "موتور «ویدیوی معرفی — قصه»: کارگردان برای همین برند داستان و طراحی تازه می‌نویسد، تصویرسازی‌ها جدا کشیده می‌شوند، هر صحنه جدا کدنویسی و با چشم بازبینی می‌شود", "done")
@@ -742,7 +778,7 @@ def finish_claude_external(directory: Path, video: Path) -> None:
     pending = json.loads((work / "pending.json").read_text())
     (work / "out").mkdir(exist_ok=True)
     shutil.copy2(video, work / "out" / "video.mp4")
-    hooks = claude_motion.Hooks(note=lambda key_, text, state="active", detail=None: _note(directory, key_, text, state, detail=detail),
+    hooks = claude_motion.Hooks(note=lambda key_, text, state="active", detail=None, media=None: _note(directory, key_, text, state, detail=detail, media=media),
                                 progress=lambda percent, message: _progress(directory, "rendering", percent, message, stage="rendering"),
                                 cancelled=lambda: False)
     built = [(label, Path(path)) for label, path in pending["stills"]]
@@ -752,6 +788,9 @@ def finish_claude_external(directory: Path, video: Path) -> None:
     elif pending.get("vox"):
         from creative import claude_vox
         claude_vox.finish(work, pending["timing"], built, hooks)
+    elif pending.get("character"):
+        from creative.character import engine as character_engine
+        character_engine.finish(work, pending["timing"], built, hooks)
     else:
         claude_motion.finish(work, pending["timing"], built, hooks)
     direction = claude_motion.Direction.model_validate(json.loads((directory / "claude_motion.json").read_text())["direction"])
@@ -834,7 +873,7 @@ def _save_claude_version(directory: Path, direction, timeline: dict, stills: lis
         shutil.rmtree(target, ignore_errors=True)
         _logo_into(directory, record)
         (directory / "work").replace(target)
-        record["versions"].append({"n": number, "created_at": time.time(), "change": change, "notes": notes, "models": ["claude_intro_" + record["intro"] if record.get("intro") else "claude_vox" if record.get("vox") else "claude_motion"], "engine": "claude",
+        record["versions"].append({"n": number, "created_at": time.time(), "change": change, "notes": notes, "models": ["claude_intro_" + record["intro"] if record.get("intro") else "claude_vox" if record.get("vox") else "character_film" if record.get("character_mode") == "film" else "claude_motion"], "engine": "claude",
                                    **page.public(), "page": page.model_dump(exclude={"questions"})})
         record["versions"] = record["versions"][-MAX_VERSIONS:]
         record.update(current=number, status="completed", stage="completed", progress=100, message="", error=None, questions=[], pending_change=None, edit_pending=None,

@@ -1,4 +1,5 @@
 import React from "react";
+import { FontPicker } from "./FontPicker";
 import { createPortal, flushSync } from "react-dom";
 import { EditCard, EditSwitch, FlatCards } from "./EditCard";
 import type { LookValues } from "./LookStudio";
@@ -10,7 +11,30 @@ import { friendlyError } from "../ui";
 import { PHASE_LABEL, SOURCE_LABEL, estimateText, planPhase, restoreEdits, roleLabel, toggleHighlight } from "./plan";
 
 const LOOKS: [string, string][] = [["default", "پیش‌فرض سبک"], ["natural", "طبیعی"], ["warm", "گرم"], ["cool", "سرد و ملایم"], ["cinematic", "سینمایی"]];
-const ACCENTS = ["#F5B800", "#FFFFFF", "#A8CF80", "#FF6B4A", "#4DA3FF"];
+const ACCENTS = ["#111111", "#F5B800", "#FFFFFF", "#A8CF80", "#FF6B4A", "#4DA3FF", "#1FA3A3", "#7C4DFF", "#E53935"];
+const AUTO_ACCENT_STYLES = ["premium", "premium_motion", "talking_5"];
+/** A hex colour in plain Persian («آبی»، «نارنجی تیره»): the same table the backend uses for the chat message. */
+function accentName(hex: string): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex || "");
+  if (!m) return "نامشخص";
+  const [r, g, b] = [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  if (s < 0.12) return l > 0.85 ? "سفید" : l < 0.15 ? "مشکی" : "خاکستری";
+  let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (h * 60 + 360) % 360;
+  let base: string;
+  if (h < 20 || h >= 345) base = l > 0.5 && l < 0.74 && h < 20 && s < 0.85 ? "مرجانی" : "قرمز";
+  else if (h < 35) base = l < 0.4 ? "قهوه‌ای" : "نارنجی";
+  else if (h < 52) base = l < 0.3 ? "قهوه‌ای" : "طلایی";
+  else if (h < 70) base = "زرد";
+  else if (h < 150) base = "سبز";
+  else if (h < 190) base = "فیروزه‌ای";
+  else if (h < 250) base = "آبی";
+  else if (h < 290) base = "بنفش";
+  else base = "صورتی";
+  return base === "قهوه‌ای" ? base : base + (l > 0.72 ? " روشن" : l < 0.3 ? " تیره" : "");
+}
 const FONTS: [string, string][] = [["default", "Ray (فونت سبک)"], ["Vazirmatn", "وزیرمتن"]];
 const PICTURE_SOURCE: Record<string, string> = { upload: "فایل شما", library: "کتابخانه", ai: "ساخته‌شده", ai_planned: "ساخته می‌شود", motion_so: "کلیپ موشن هوشمند", card: "کارت متنی" };
 const KEY_EFFECTS: [string, string][] = [["grayscale_title", "سیاه‌وسفید + تیتر"], ["title_only", "فقط تیتر"], ["grayscale", "فقط سیاه‌وسفید"], ["none", "بدون افکت"]];
@@ -21,6 +45,17 @@ function Mockup({ project, frame, label }: { project: StudioProject; frame?: str
   return <div className="plan-frame">
     {frame ? <AuthenticatedMedia as="img" src={api.studioPlanFrameUrl(project.id, frame)} alt={label} loading="lazy"/> : <span className="plan-frame-empty">بدون پیش‌نمایش</span>}
     {frame ? <span className="plan-frame-tag">پیش‌نمایش</span> : null}
+  </div>;
+}
+
+/** The film's own font: the current one is only a name; the library (a request to the server, the font files) is loaded the moment the person asks to change it. */
+function FilmFontField({ label, current, disabled, onPick }: { label: string; current: string; disabled: boolean; onPick: (id: string) => void }) {
+  const [open, setOpen] = React.useState(false);
+  return <div className="field"><span className="field-label">فونت فیلم: <b>{label}</b>{current === "doran" ? " · پیش‌فرض" : ""}</span>
+    {open ? <><FontPicker value={current} startOpen disabled={disabled} filter={font => !font.builtin && font.faces.length > 0} onPick={id => { onPick(id); setOpen(false); }}/>
+      <button type="button" className="btn btn-sm btn-secondary" onClick={() => setOpen(false)}>بستن فهرست</button></>
+      : <button type="button" className="btn btn-sm btn-secondary" disabled={disabled} onClick={() => setOpen(true)}>تغییر فونت…</button>}
+    <small className="field-hint">فقط فونت نوشته‌های فارسی فیلم عوض می‌شود؛ برنامه، گرافیک‌ها و برش‌ها همان می‌مانند.</small>
   </div>;
 }
 
@@ -70,6 +105,9 @@ export function PlanReview({ project, onChanged, superseding = false, footerSlot
   const undo = () => { const previous = history.current.pop(); setHistoryLength(history.current.length); if (previous) setDraft(previous); };
   const dirty = Object.keys(draft).length > 0;
   const hook = value("hook", plan.hook.text);
+  const autoCapable = AUTO_ACCENT_STYLES.includes(plan.style.id);
+  const autoAccent = autoCapable && (draft.accent_auto === true || (!draft.accent_color && Boolean(plan.look.accent_auto)));
+  const accentNow = draft.accent_color || plan.look.accent_color;
   const highlight = value("hook_highlight", plan.hook.highlight);
   const t1 = plan.style.id === "talking_1" && Boolean(project.external_ref);
   const lookValues: LookValues = { brightness: value("brightness", plan.look.grade?.brightness ?? 0), contrast: value("contrast", plan.look.grade?.contrast ?? 100),
@@ -236,12 +274,16 @@ export function PlanReview({ project, onChanged, superseding = false, footerSlot
       </>}
       </>
     </Section>}
-    <Section tool="text" current={current} title="متن و تأکید" summary={value("accent_color", plan.look.accent_color)}>
-      <div className="field"><span className="field-label">رنگ تأکیدی (هوک و کلیدواژه‌ها)</span>
-        <div className="plan-swatches">{ACCENTS.map(colour => <button key={colour} type="button" className="plan-swatch" style={{ background: colour }} disabled={!editable}
-          aria-pressed={value("accent_color", plan.look.accent_color).toUpperCase() === colour} aria-label={colour} onClick={() => set({ accent_color: colour })}/>)}
-          <input type="color" aria-label="رنگ دلخواه" disabled={!editable} value={value("accent_color", plan.look.accent_color)} onChange={event => set({ accent_color: event.target.value.toUpperCase() })}/></div>
+    <Section tool="text" current={current} title="متن و تأکید" summary={autoAccent ? "خودکار" : accentName(accentNow)}>
+      <div className="field"><span className="field-label">{autoCapable ? "رنگ فیلم" : "رنگ تأکیدی (هوک و کلیدواژه‌ها)"}: <b>{autoAccent && !plan.look.accent_known ? "خودکار" : accentName(accentNow)}</b>{autoAccent ? " · انتخاب خودکار موتور" : ""}</span>
+        <div className="plan-swatches">
+          {autoCapable ? <button type="button" className="plan-swatch-auto" disabled={!editable} aria-pressed={autoAccent} onClick={() => set({ accent_auto: true, accent_color: undefined })}>خودکار</button> : null}
+          {ACCENTS.map(colour => <button key={colour} type="button" className="plan-swatch" style={{ background: colour }} disabled={!editable}
+          aria-pressed={!autoAccent && accentNow.toUpperCase() === colour} aria-label={accentName(colour)} title={accentName(colour)} onClick={() => set({ accent_color: colour, accent_auto: undefined })}/>)}
+          <input type="color" aria-label="رنگ دلخواه" aria-pressed={!autoAccent && !ACCENTS.includes(accentNow.toUpperCase())} style={!autoAccent && !ACCENTS.includes(accentNow.toUpperCase()) ? { outline: "2px solid #fff", outlineOffset: 2, borderRadius: "50%" } : undefined} disabled={!editable} value={accentNow} onChange={event => set({ accent_color: event.target.value.toUpperCase(), accent_auto: undefined })}/></div>
+        {autoCapable ? <small className="field-hint">فقط رنگ عوض می‌شود؛ برنامه، گرافیک‌ها و برش‌ها همان می‌مانند.</small> : null}
       </div>
+      {plan.look.film_font_supported ? <FilmFontField label={plan.look.film_font_label || "Doran"} current={value("film_font", plan.look.film_font || "doran")} disabled={!editable} onPick={id => set({ film_font: id })}/> : null}
       <div className="field"><span className="field-label">فونت کپشن</span>
         <div className="segmented" role="group" aria-label="فونت کپشن">{FONTS.map(([key, label]) => <button key={key} type="button" disabled={!editable}
           aria-pressed={value("caption_font", plan.look.caption_font) === key} onClick={() => set({ caption_font: key })}>{label}</button>)}</div>

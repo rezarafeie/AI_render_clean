@@ -616,7 +616,7 @@ def _key(kind: str, path: Path, *extra: str) -> str:
 
 
 def _job_view(value: dict) -> dict:
-    keep = ("id", "kind", "status", "progress", "note", "error", "post_id", "permalink", "direct_url", "open_url", "smart_dm", "created_at", "updated_at")
+    keep = ("id", "kind", "status", "progress", "note", "error", "post_id", "permalink", "direct_url", "open_url", "telegram_url", "smart_dm", "created_at", "updated_at")
     return {k: value.get(k) for k in keep if k in value}
 
 
@@ -676,9 +676,7 @@ async def _video(user: str, cid: str, title: str, path: Path, body: Handoff) -> 
         video["title"] = "ویدیوی ساخته‌شده با ادیتور جی‌پی‌تی"
     duration = await asyncio.to_thread(_duration, path)
     if duration: video["duration_s"] = duration
-    if body.goal in GOALS: video["goal"] = body.goal
-    link = body.link.strip()
-    if link.startswith("https://"): video["link"] = link
+    # DirectGPT chooses the goal and the link itself from the video: sending video.goal / video.link is rejected (400)
     notes = body.notes.strip() or "\n".join(a[:600] for a in asks)
     if notes: video["notes"] = notes[:1500]
     return {k: v for k, v in video.items() if v not in ("", None)}
@@ -688,25 +686,97 @@ async def _video(user: str, cid: str, title: str, path: Path, body: Handoff) -> 
 async def handoff(request: Request, body: Handoff):
     """Hand the video to DirectGPT with what it is about; DirectGPT writes the caption, keyword, DM, public replies, follow gate and flow itself
     (one writer, one set of rules: its doc «تغییر مسئولیت»). The editor no longer sends a caption or a suggestion."""
-    user = _user(request)
-    if body.goal and body.goal not in GOALS:
-        raise HTTPException(400, {"error": "invalid_goal", "message": "هدف انتخاب‌شده معتبر نیست."})
-    if body.link.strip() and not body.link.strip().startswith("https://"):
-        raise HTTPException(400, {"error": "invalid_link", "message": "لینک باید با https:// شروع شود."})
+    return await _make_handoff(_user(request), body)
+
+
+async def _make_handoff(user: str, body: Handoff, fresh: str = "") -> dict:
+    """The handoff itself (the panel's button and the Telegram button share it). `fresh` changes the idempotency key (a new handoff per day for the Telegram link, which lives 24 h)."""
     path, title, cid = await _resolve(user, body.source)
     story = body.content_type == "story"
     video = await _video(user, cid, title, path, body)
     payload: dict = {"video_url": await _signed_url(path, user), "content_type": "story" if story else "reel",
                      "title": video.get("title", "")[:120], "video": video}
     if body.inbox_id: payload["inbox_id"] = str(body.inbox_id)
-    key = _key("handoff", path, "video-v1", body.inbox_id or "", body.goal or "", body.link.strip(), body.notes.strip(), payload["content_type"])
+    key = _key("handoff", path, "video-v2", body.inbox_id or "", body.notes.strip(), payload["content_type"], fresh)
     value = await _call(user, "POST", "/link/v1/handoffs", json_body=payload, headers={"Idempotency-Key": key},
                         fallback="فرستادن ویدیو به دایرکت جی‌پی‌تی انجام نشد.")
     log.info("direct handoff: user %s -> %s (%s, transcript %d chars)", user, value.get("id"), video.get("kind"), len(video.get("transcript", "")))
     _trace({"kind": "handoff", "id": value.get("id"), "user": user, "title": video.get("title"), "video_kind": video.get("kind"),
-            "goal": video.get("goal"), "duration_s": video.get("duration_s"), "summary": video.get("summary", "")[:400],
-            "transcript_chars": len(video.get("transcript", "")), "has_link": "link" in video})
+            "duration_s": video.get("duration_s"), "summary": video.get("summary", "")[:400],
+            "transcript_chars": len(video.get("transcript", "")), })
     return _job_view(value)
+
+
+def _source_of(token: str, cid: str) -> Source | None:
+    """The Source the Studio's ?publish= token names (p:<project> | m:<motion>:<version> | a:<attachment>)."""
+    kind, _, rest = token.partition(":")
+    if kind == "p" and rest:
+        return Source(project_id=rest, conversation_id=cid)
+    if kind == "m" and rest:
+        motion, _, version = rest.partition(":")
+        return Source(motion_id=motion, version=int(version) if version.isdigit() else None, conversation_id=cid)
+    if kind == "a" and rest:
+        return Source(attachment_id=rest, conversation_id=cid)
+    return None
+
+
+def telegram_open_url(user: str, cid: str, token: str) -> str:
+    """The button under a video in Telegram that opens DirectGPT's own bot with this video: a signed link (14 days) that makes a FRESH handoff when pressed
+    (a handoff itself lives 24 h and opens once) and then redirects to the bot's deep link. "" when the link or the output is unknown."""
+    if not configured() or not _source_of(token, cid):
+        return ""
+    code = _fernet().encrypt(json.dumps([user, cid, token]).encode()).decode()
+    return f"{_public_base()}/integrations/direct/tg/{code}"
+
+
+async def telegram_bot_url(user: str, cid: str, token: str) -> str:
+    """The DirectGPT bot's own deep link (https://t.me/directgptai?start=h_<id>) for this video: the handoff is made NOW (the video and its text go to
+    DirectGPT), so the button opens the bot inside Telegram. The handoff lives 24 h and opens once; if it cannot be made now, the signed fallback link
+    (fresh handoff when pressed) is returned instead. "" when DirectGPT is not configured or the output is unknown."""
+    import uuid
+    if not configured():
+        return ""
+    source = _source_of(token, cid)
+    if not source:
+        return ""
+    try:
+        value = await _make_handoff(user, Handoff(source=source), fresh=uuid.uuid4().hex)
+        link = str(value.get("telegram_url") or "")
+        if link.startswith("https://t.me/"):
+            return link
+    except Exception:
+        log.warning("DirectGPT handoff for the Telegram button failed", exc_info=True)
+    return telegram_open_url(user, cid, token)
+
+
+def _page(message: str, status: int = 400):
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body dir="rtl" '
+                        f'style="font-family:sans-serif;background:#0b0b0b;color:#eee;display:grid;place-items:center;min-height:100vh;margin:0"><p style="max-width:28em;padding:24px;line-height:2">{message}</p>', status_code=status)
+
+
+@router.get("/tg/{code}")
+async def telegram_open(code: str):
+    """Pressed from Telegram (no sign-in here: the signed link names the person): make a fresh handoff and go to DirectGPT's Telegram bot with it."""
+    import time
+    from cryptography.fernet import InvalidToken
+    from fastapi.responses import RedirectResponse
+    try:
+        user, cid, token = json.loads(_fernet().decrypt(code.encode(), ttl=14 * 86400))
+    except (InvalidToken, ValueError):
+        return _page("این لینک معتبر نیست یا منقضی شده است. از ادیتور دوباره دکمهٔ انتشار را بزنید.")
+    source = _source_of(token, cid)
+    if not source:
+        return _page("این لینک معتبر نیست.")
+    try:
+        value = await _make_handoff(user, Handoff(source=source), fresh=str(int(time.time() // 43200)))
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        return _page(str(detail.get("message") or "فرستادن ویدیو به دایرکت جی‌پی‌تی انجام نشد؛ کمی بعد دوباره امتحان کنید."), 502)
+    target = str(value.get("telegram_url") or "")
+    if not target.startswith("https://t.me/"):
+        return _page("دایرکت جی‌پی‌تی هنوز لینک ربات را نداد؛ از دکمهٔ انتشار در ادیتور استفاده کنید.", 502)
+    return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @router.post("/posts")

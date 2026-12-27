@@ -28,9 +28,10 @@ import { PendingMessage, TimelineItem, activeStep, buildTimeline, isProcessing, 
 import { templatePrompts } from "./templateData";
 import { mergeEvents, mergeMessages, nearTop, keepPosition } from "./studio/windowing";
 import { StudioHomePage } from "./studio/Home";
+import { COACH_KEY, FirstVideoCoach } from "./studio/Onboarding";
 import { readChat, writeChat } from "./studio/chatCache";
 import { FaContext } from "./studio/locale";
-import { isPersianText } from "./format";
+import { currentLang } from "./i18n/lang";
 
 type MobileView = "chat" | WorkspaceTab;
 const WORKSPACE_BOUNDS = { min: 340, max: 1100 };
@@ -95,6 +96,9 @@ export default function Studio() {
   const [listening, setListening] = React.useState(false);
   const [manualDraft, setManualDraft] = React.useState(false);
   const [agentMode, setAgentMode] = React.useState<AgentMode>("lite");
+  const guidedSendRef = React.useRef(false);            // the guided first video: send by itself once its file is uploaded
+  const guidedChatRef = React.useRef(false);            // …and remember its chat, where the first-video tips are shown
+  const [coachId, setCoachId] = React.useState<string | null>(() => { try { return localStorage.getItem(COACH_KEY); } catch { return null; } });
   const agentChoice = React.useRef<{conversation: string | null; mode: AgentMode} | null>(null);
   const modeOwner = conversationId || "new";
   React.useEffect(() => {
@@ -604,6 +608,18 @@ export default function Studio() {
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [libraryState]);
+  // Media attached to this chat that no message carries yet (an import, a library file or a discovered clip whose chip was lost on a reload) comes back
+  // into the composer: the first message always shows what the chat is about, and nothing starts until the person sends it.
+  const unsentKey = JSON.stringify([conversation?.id, ((conversation as any)?.unsent_attachments || []).map((item: any) => item.id)]);
+  React.useEffect(() => {
+    if (((conversation as any)?.messages || []).some((message: any) => message.role === "user")) return;   // once the chat has its first message, every file of it was sent: nothing comes back to the composer
+    for (const item of ((conversation as any)?.unsent_attachments || []) as any[]) {
+      const key = `unsent-${item.id}`;
+      if (filesRef.current.some(entry => entry.attachmentId === item.id) || removedFilesRef.current.has(key)) continue;
+      setFiles(value => [...value, { key, file: new File([], item.filename, { type: item.mime_type }), url: "", progress: 100, attachmentId: item.id, localNote: "پیوست این گفتگو · با ارسال پیام شروع می‌شود" }]);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unsentKey]);
   const cloudWaiting = files.filter(item => item.cloud && !item.attachmentId).map(item => item.key).join(",");
   React.useEffect(() => {
     if (!cloudWaiting) return;
@@ -664,6 +680,12 @@ export default function Studio() {
     setError(""); setSending(true); setStuck(true);
     if (!resend) {
       setLocalFiles(files.map(item => ({ name: item.file.name, type: item.file.type, url: item.url })));
+      for (const sentId of ids) removedFilesRef.current.add(`unsent-${sentId}`);       // a sent file lives in the chat only: the unsent-attachments sync must not bring its chip back
+      for (const sent of files) {                                                         // …nor the library / discovery syncs: a chip that was sent is marked NOW, not after the server answers (the chat refresh in between used to bring it back, twice, and attach it again)
+        removedFilesRef.current.add(sent.key);
+        if (sent.libraryId) removedFilesRef.current.add(`library-${sent.libraryId}`);
+        if (sent.attachmentId) removedFilesRef.current.add(`unsent-${sent.attachmentId}`);
+      }
       setFiles([]); setText("");
     }
     if (manualQuestion?.key === "scheduled") setSubmittedQuestionId(manualQuestion.id);    // the scheduled-task setup card goes away at once; the next one comes with the reply
@@ -674,6 +696,7 @@ export default function Studio() {
       await api.sendStudioMessage(id, finalText, ids, { execution_mode: conversation || !activeId ? (manual ? "manual" : "auto") : undefined, manual_question_id: manualQuestion?.id,
         render_target: deviceRender ? "browser" : "server", agent_mode: submittedAgentMode });
       void saveDraft(draftKey, "").catch(() => {});
+      files.forEach(file => { if (file.libraryId) void api.settleStudioFile(id, file.libraryId).catch(() => {}); });     // the server forgets it was waiting for / holding this library file
       files.forEach(file => { removedFilesRef.current.add(file.key); if (file.localId) void removeAsset(file.localId, localOwner).catch(() => {}); });
       if (manualQuestion?.id && (finalText === 'approve' || (manualQuestion.key === 'logo_asset' && finalText === 'attached'))) setSubmittedQuestionId(manualQuestion.id);
       await refresh(id);
@@ -722,6 +745,18 @@ export default function Studio() {
     document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key);
   }, [overlayOpen, layout]);
   const editAgain = (projectId: string) => { openWorkspace("edit", projectId); };
+  React.useEffect(() => {
+    if (!guidedSendRef.current || !text.trim() || sending || files.some(item => !item.attachmentId && item.progress >= 0)) return;
+    guidedSendRef.current = false; guidedChatRef.current = true;
+    void send();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, files, sending]);
+  React.useEffect(() => {
+    if (!guidedChatRef.current || !activeId) return;
+    guidedChatRef.current = false; setCoachId(activeId);
+    try { localStorage.setItem(COACH_KEY, activeId); } catch { /* storage may be blocked */ }
+  }, [activeId]);
+  const closeCoach = () => { setCoachId(null); try { localStorage.removeItem(COACH_KEY); } catch { /* storage may be blocked */ } };
   const wsVisible = layout === "desktop" ? desktopOpen : layout === "tablet" ? overlayOpen : mobileView !== "chat";
   const mobileTab = layout === "mobile" ? (mobileView === "chat" ? "chat" : wsTab) : null;
 
@@ -739,10 +774,11 @@ export default function Studio() {
     {cloudOpen ? <CloudPicker onClose={() => setCloudOpen(false)} onImport={importCloud}/> : null}
     {libraryOpen ? <FilesPicker onClose={() => setLibraryOpen(false)} onAttach={attachFromLibrary}/> : null}</>;
 
-  if (!showConversation) return <StudioHomePage composer={composer("home")} authenticated={authenticated} onPrompt={prompt => { setText(prompt); textareaRef.current?.focus(); }}/>;
+  if (!showConversation) return <StudioHomePage composer={composer("home")} authenticated={authenticated} onPrompt={prompt => { setText(prompt); textareaRef.current?.focus(); }}
+    onGuidedStart={(prompt, picked) => { guidedSendRef.current = true; setText(prompt); if (picked.length) void addFiles(picked); }}/>;
 
   const shownWorkspace = liveWorkspace ?? workspaceWidth;
-  const fa = isPersianText(messages.find(message => message.role === "user")?.content || conversation?.title || text);     // a Persian chat shows Persian clocks and numbers
+  const fa = currentLang() === "fa";     // clocks, durations and numbers follow the language of the app
   return <FaContext.Provider value={fa}><div className="studio" ref={studioRef} data-layout={layout} data-ws={wsVisible ? "open" : "closed"} data-view={mobileView} data-resizing={resizingWorkspace || undefined}
     style={layout === "desktop" && wsVisible && shownWorkspace ? { ["--ws-w" as string]: `${shownWorkspace}px` } : undefined}>
     <section className="chat-col" aria-label="Conversation" hidden={layout === "mobile" && mobileView !== "chat"}>
@@ -764,7 +800,7 @@ export default function Studio() {
             <button className="btn btn-secondary" disabled={resuming} onClick={() => void acceptOutput()}>تأیید خروجی</button>
             <button className="btn btn-secondary" disabled={resuming} onClick={() => void send('ایرادهای واقعی کنترل کیفیت همین خروجی را اصلاح کن؛ انتخاب‌های طراحی تأییدشده را حفظ کن و مدیای پولی جدید بدون تأیید تولید نکن.')}>درست کردن</button>
             {advancedEditorUrl(current) ? <a className="btn btn-secondary" href={advancedEditorUrl(current)!}>ویرایش دستی</a> : null}
-          </div> : current && (["talking", "localize"].includes(current.engine) || (current.engine === "motion" && current.state?.confirmed)) && ["error", "canceled", "paused"].includes(current.status) ? (askResume
+          </div> : current && (["talking", "localize"].includes(current.engine) || (current.engine === "motion" && current.state?.confirmed)) && ["error", "canceled", "paused"].includes(current.status) && !processing ? (askResume
             ? <div className="resume-confirm" role="alertdialog">
                 <p>تحلیل و دارایی‌های آماده دوباره تولید نمی‌شوند. تکمیل مراحل ناقص ممکن است هزینهٔ API داشته باشد؛ هر مدیای ناقص فقط یک تلاش می‌شود.</p>
                 <button className="btn" disabled={resuming} onClick={() => void resume()}>بله، ادامه بده</button>{" "}
@@ -801,6 +837,7 @@ export default function Studio() {
       </div>
       <div className="dock">
         {!stuck ? <button className="jump-latest icon-btn" onClick={jumpToLatest} aria-label="Jump to latest"><Icon name="chevronDown" size={18}/></button> : null}
+        {coachId && coachId === activeId ? <FirstVideoCoach onClose={closeCoach}/> : null}
         {composer("dock")}
       </div>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>

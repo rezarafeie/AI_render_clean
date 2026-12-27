@@ -317,6 +317,12 @@ def _clean_render_settings(value: object) -> dict:
     colour = str(value.get("title_color") or "").upper()
     if re.fullmatch(r"#[0-9A-F]{6}", colour):
         current["title_color"] = colour
+    chosen_accent = str(value.get("accent_user") or "").upper()         # the film's colour the person named: the auto-colour engines (premium, Talking 5) use it as it is
+    if re.fullmatch(r"#[0-9A-F]{6}", chosen_accent):
+        current["accent_user"] = chosen_accent
+    film_font = str(value.get("film_font") or "").strip()                  # the font the person picked for the premium film's Persian text ("" / doran = the default)
+    if film_font and re.fullmatch(r"[a-z0-9-]{2,30}", film_font):
+        current["film_font"] = film_font
     outro = value.get("outro_logo") if isinstance(value.get("outro_logo"), dict) else {}
     current["outro_logo"]["enabled"] = bool(outro.get("enabled", True))
     if outro.get("motion") in {"pop", "fade", "slide", "none"}:
@@ -450,6 +456,8 @@ def analyze(job_dir: Path, raw_video: Path, *, style: Optional[str] = None, requ
     style's own decision step runs with that concept as guidance."""
     if style in PREMIUM_VARIANTS:                         # the premium style cards (or a remembered preference): «صحبتی ۵» screen + premium renderer
         style, variant = "talking_5", style
+    if style is None and not variant and captions_only is not True and wants_showy(request) and not wants_premium(request) and not load(job_dir).get("captions_only"):
+        variant = PREMIUM_MOTION                          # «ادیت افترافکتی خفن و نئونی» with no style named: the plain classic style is not an answer to that
     key = str(job_dir)
     with _lock:
         if key in _running:
@@ -537,7 +545,7 @@ def _analyze(job_dir: Path, video: Path, *, style: Optional[str], request: str =
     elif creative.enabled() and not captions_only:
         _stage(job_dir, "directing the edit", progress=12)
         try:
-            plan = creative.direct_talk(transcript["sentences"], request, style=style)
+            plan = _direct_cached(job_dir, transcript["sentences"], request, style)
             guidance = plan.director_notes
         except creative.CreativeUnavailable as exc:
             creative_error = str(exc)[:240]
@@ -672,8 +680,12 @@ def start(job_dir: Path, raw_video: Path, *, regenerate: bool = False, cached_on
         def cloud_cancelled():
             event = _cancel_events.get(key)
             return bool(event and event.is_set()) or cancel_requested(Path(key))
+        cloud_notes = {'provisioning': 'سرور رندر ابری دارد ساخته می‌شود', 'preparing': 'موتور رندر روی سرور ابری آماده می‌شود', 'downloading': 'فایل‌ها به سرور ابری ارسال می‌شود',
+                       'rendering': 'رندر روی سرور ابری شروع شد', 'uploading': 'خروجی از سرور ابری دریافت می‌شود'}
         def cloud_stage(stage):
             _stage(job_dir, 'cloud ' + stage)
+            if stage in cloud_notes:                       # the chat's step log says what the cloud is doing now, not a fixed "rendering"
+                note(job_dir, cloud_notes[stage], stage='render', done=stage == 'uploading')
         def cloud_detail(text):
             _stage(job_dir, str(load(job_dir).get('stage') or 'cloud rendering'), message=text)
         cloud_token = identity.set((str(owner_id) if owner_id else None, job_dir.name, (job_dir,),
@@ -911,6 +923,80 @@ def pack_of(render_settings: dict):
     return pack
 
 
+def _direct_cached(job_dir: Path, sentences: list, request: str, style):
+    """The director's whole answer (brief, ideas, critique, storyboard: the expensive model calls) is kept per job. A cancelled or interrupted run,
+    a resume or a second analysis of the SAME words, request and style reuses it instead of paying for it again."""
+    import creative
+    key = hashlib.sha256(json.dumps([[str(x.get("text") or "") for x in sentences], request, style], ensure_ascii=False).encode()).hexdigest()[:24]
+    path = job_dir / "creative_direction.json"
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if saved.get("key") == key:
+            return creative.CreativePlan.model_validate(saved["plan"])
+    except (OSError, ValueError, KeyError):
+        pass
+    plan = creative.direct_talk(sentences, request, style=style)
+    try:
+        path.write_text(json.dumps({"key": key, "plan": plan.model_dump(mode="json")}, ensure_ascii=False), encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        log.warning("creative direction could not be cached for %s", job_dir.name, exc_info=True)
+    return plan
+
+
+def _person_colour(state: dict) -> str:
+    """The colour the person chose for the film: the one they set in the Edit tab or by name, or a changed title colour ("make the graphics red" in the chat); "" = the engine chooses."""
+    settings = state.get("render_settings") or {}
+    chosen = str(settings.get("accent_user") or "").upper()
+    if chosen:
+        return chosen
+    title = str(settings.get("title_color") or "").upper()
+    return title if title and title != "#F5B800" else ""
+
+
+def _font_kw(make, state: dict) -> dict:
+    """The font the person chose for the film (Edit tab), for an engine that takes one; the default font is the engine's own."""
+    import inspect
+    chosen = str((state.get("render_settings") or {}).get("film_font") or "")
+    try:
+        if chosen and "font" in inspect.signature(make).parameters:
+            return {"font": chosen}
+    except (TypeError, ValueError):
+        pass
+    return {}
+
+
+def _accent_kw(make, state: dict) -> dict:
+    """The person's own film colour for an engine that takes one (an older engine image simply has no such argument)."""
+    import inspect
+    try:
+        if "accent" in inspect.signature(make).parameters:
+            return {"accent": _person_colour(state)}
+    except (TypeError, ValueError):
+        pass
+    return {}
+
+
+def _vary_pack(job_dir: Path, video: Path, transcript: dict, state: dict, pack, settings: dict):
+    """The reference pack's fixed coral/teal on every video becomes THIS video's own colour (chosen from its footage, its topic and what the person asked).
+    A pack the person picked or the director composed is left exactly as it is. Never fails the reel."""
+    if str((settings or {}).get("style_pack") or "ref-ai-news") != "ref-ai-news":
+        return pack
+    try:
+        from creative import film_color
+        chosen = film_color.clean_hex(_person_colour({"render_settings": settings or {}}))
+        if chosen:
+            accent, why = chosen, "انتخاب شما"
+        else:
+            accent, why = film_color.choose_accent(str(transcript.get("text") or ""), film_color.footage_colors(video), str(state.get("request") or ""), job_dir.name)
+        note(job_dir, f"رنگ این فیلم: {film_color.color_name(accent)} ({accent})" + (f" — {why}" if why else ""), stage="plan", done=True)
+        state["engine_accent"] = accent
+        save(job_dir, state)
+        return pack.model_copy(update={"palette": film_color.pack_palette(pack.palette, accent)})
+    except Exception:
+        log.warning("pack colour variation skipped", exc_info=True)
+        return pack
+
+
 _NOTES = threading.Lock()
 
 
@@ -922,7 +1008,7 @@ def note(job_dir: Path, text: str, *, stage: str = "talking", detail: str = "", 
         entry = {"text": text, "detail": detail[:3000], "request": request[:3000], "stage": stage, "done": done}
         if frames:
             root = job_dir.resolve()
-            entry["frames"] = [{"n": f["n"], "t": f.get("t"), "label": f"پنل {f['n']}" + (f" · {f['title']}" if f.get("title") else ""),
+            entry["frames"] = [{"n": f["n"], "t": f.get("t"), "label": f.get("label") or f"پنل {f['n']}" + (f" · {f['title']}" if f.get("title") else ""),
                                 "src": Path(f["file"]).resolve().relative_to(root).as_posix()} for f in frames]
         with _NOTES:
             try:
@@ -994,7 +1080,7 @@ def _run_style5(job_dir: Path, video: Path, *, regenerate: bool) -> None:
     if not decisions:
         raise ValueError("analyze the video before planning the render")
     settings = state.get("render_settings") or DEFAULTS["render_settings"]
-    pack = pack_of(settings)
+    pack = _vary_pack(job_dir, video, transcript, state, pack_of(settings), settings)
     decisions = _apply_timeline_choices(dict(decisions), "talking_5", settings)
     decisions = {**decisions, "captions": {int(k): v for k, v in (decisions.get("captions") or {}).items()},
                  "hook": state.get("hook") or decisions.get("hook"), "hook_highlight": state.get("hook_highlight") or []}
@@ -1067,10 +1153,11 @@ def _run_claude_talking(job_dir: Path, video: Path, transcript: dict) -> None:
     out = _next_output(job_dir)
     result = claude_talking.make(video, transcript, job_dir / "talking_reel_work" / "claude", out, note=talk, progress=progress, cancelled=cancelled,
                                  render_cloud=cloud_render, music=music, context=str(state.get("request") or ""),
-                                 brand={"name": state.get("name") or "", "title": state.get("title") or "", "logo": custom_logo(job_dir)})
+                                 brand={"name": state.get("name") or "", "title": state.get("title") or "", "logo": custom_logo(job_dir), "cta": state.get("cta") or ""},
+                                 **_accent_kw(claude_talking.make, state))
     state = load(job_dir)
     state.update(status="done", stage="", message="", progress=100, output=f"exports/{out.name}", duration=round(float(result["duration"]), 2),
-                 shots=int(result["beats"]), engine="claude_talking")
+                 shots=int(result["beats"]), engine="claude_talking", engine_accent=result.get("accent") or "")
     save(job_dir, state)
 
 
@@ -1092,6 +1179,33 @@ def premium_variant(request: str, variant: Optional[str] = None) -> str:
     if named in PREMIUM_VARIANTS:
         return named
     return PREMIUM_MOTION if MOTION_WORDS.search(request or "") else PREMIUM
+
+
+SHOWY_WORDS = re.compile(r"افتر[\s\u200c]*[اإ]?فکت|after[\s_-]*effects?|نئون|neon|موشن[\s\u200c]*گرافیک|motion[\s_-]*graphics?|خفن|پر[\s\u200c]*افکت|پر[\s\u200c]*جزئیات", re.I)
+CALM_WORDS = re.compile(r"(?:بدون|بی)[\s\u200c]*(?:هیچ[\s\u200c]*)?(?:افکت|موشن|گرافیک|انیمیشن)|(?:ادیت|تدوین|سبک|استایل)[\s\u200c]*(?:ی[\s\u200c]*)?(?:خیلی[\s\u200c]*)?(?:ساده|مینیمال)|(?:افکت|موشن|گرافیک)[\s\u200c]*(?:نذار|نزار|نباشه|نمی[\s\u200c]*خوا)", re.I)
+
+
+def wants_showy(request: str) -> bool:
+    """The person asks for an effects-heavy edit without naming a style (2026-12-24: «ادیت افترافکتی خفن و نئونی» was given the plain classic style)."""
+    text = request or ""
+    return bool(SHOWY_WORDS.search(text)) and not (CALM_WORDS.search(text) or wants_split(text) or wants_captions_only(text)
+                                                   or re.search(r"صحبتی[\s\u200c]*[1-5۱-۵]|talking[\s_-]*[1-5]", text, re.I))
+
+
+def readable_title(settings: dict) -> dict:
+    """The render settings with a title colour that can be read on the dark hook box and over the picture. The person's own choice stays stored as it is.
+    2026-12-24: a black film colour from the brand profile painted the hook's key words black on a black box."""
+    from creative import film_color
+    colour = film_color.clean_hex((settings or {}).get("title_color"))
+    ground = "#1A1A1A"
+    if not colour or film_color.contrast(colour, ground) >= 4.5:
+        return settings
+    hue, light, sat = film_color._hls(colour)
+    shown = "#FFFFFF"                                     # black and dark greys: white, like the premium engine's black film
+    if sat >= 0.2 and light >= 0.08:                      # a dark navy or wine keeps its hue, only lighter
+        while light < 0.9 and film_color.contrast(shown := film_color.hexof(hue, light, sat), ground) < 4.5:
+            light += 0.03
+    return {**settings, "title_color": shown}
 
 
 SPLIT_WORDS = re.compile(r"دو\s*تکه|حالت\s+قبلی|موتور\s+قبلی|تاکینگ\s+کلاد|split", re.I)
@@ -1118,8 +1232,23 @@ def _run_premium(job_dir: Path, video: Path, dense: bool = False) -> None:
             event = _cancel_events.get(key)
         return bool(event and event.is_set()) or cancel_requested(Path(key))
 
-    def talk(step: str, text: str, state_: str = "active", detail: Optional[str] = None) -> None:
-        note(job_dir, text, stage=step, done=state_ == "done", detail=detail or "")
+    def talk(step: str, text: str, state_: str = "active", detail: Optional[str] = None, frames: Optional[list] = None) -> None:
+        kept = None
+        if frames:
+            # The engine rewrites its stills on the next build: the chat's preview frames are copies kept with the job.
+            try:
+                folder = job_dir / "preview_frames"
+                folder.mkdir(exist_ok=True)
+                stamp = int(time.time())
+                kept = []
+                for index, (label, path) in enumerate(frames[:14], 1):
+                    target = folder / f"{stamp}_{index:02d}.jpg"
+                    shutil.copy2(path, target)
+                    kept.append({"n": index, "t": None, "label": str(label), "file": str(target)})
+            except Exception:
+                log.debug("preview frames not kept", exc_info=True)
+                kept = None
+        note(job_dir, text, stage=step, done=state_ == "done", detail=detail or "", frames=kept)
 
     def progress(percent: int, message: str) -> None:
         _stage(job_dir, "rendering" if "رندر" in message else "claude talking", progress=int(percent), message=f"{message} ({step_label(percent, claude_premium.STEPS)})")
@@ -1140,10 +1269,11 @@ def _run_premium(job_dir: Path, video: Path, dense: bool = False) -> None:
     out = _next_output(job_dir)
     result = claude_premium.make(video, transcript, job_dir / "talking_reel_work" / ("premium_motion" if dense else "premium"), out, note=talk, progress=progress, cancelled=cancelled,
                                  render_cloud=cloud_render, music=music, context=str(state.get("request") or ""),
-                                 brand={"name": state.get("name") or "", "title": state.get("title") or "", "logo": custom_logo(job_dir)}, dense=dense)
+                                 brand={"name": state.get("name") or "", "title": state.get("title") or "", "logo": custom_logo(job_dir), "cta": state.get("cta") or ""}, dense=dense,
+                                 **_accent_kw(claude_premium.make, state), **_font_kw(claude_premium.make, state))
     state = load(job_dir)
     state.update(status="done", stage="", message="", progress=100, output=f"exports/{out.name}", duration=round(float(result["duration"]), 2),
-                 shots=int(result["beats"]), engine="claude_premium")
+                 shots=int(result["beats"]), engine="claude_premium", engine_accent=result.get("accent") or "")
     save(job_dir, state)
 
 
@@ -1479,6 +1609,7 @@ def plan_render(job_dir: Path, video: Path, *, prepare_media: bool = True, apply
         from app import timeline_edits
         for plan in {id(p): p for p in (planned.plan, planned.visual_plan) if p is not None}.values():
             timeline_edits.apply(plan, planned.transcript["sentences"], state["timeline_edits"])
+    planned.settings = readable_title(planned.settings)
     return planned
 
 

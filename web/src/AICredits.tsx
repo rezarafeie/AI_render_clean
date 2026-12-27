@@ -5,7 +5,7 @@ import { fmt } from "./CreditsPage";
 
 type UserRow = { id: string; email: string; name: string; has_account: boolean; balance: number; used_total: number; granted_total: number; unlimited: boolean };
 type Weight = { in: number; out: number; cache: number; write: number };
-type Settings = { initial_grant: number; enforce: boolean; weights: Record<string, Weight>; default: Weight; per_call: Record<string, number> };
+type Settings = { initial_grant: number; enforce: boolean; markup: number; usd_toman: number; jarvis_toman_per_million: number; credit_toman_per_million: number; weights: Record<string, Weight>; default: Weight; per_call: Record<string, number> };
 type Detail = { account: { balance: number; used_total: number; granted_total: number; unlimited: boolean }; chats: CreditGroup[]; projects: CreditGroup[]; items: CreditEntry[]; total: number };
 const json = (body: unknown, method = "POST"): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 const fmtErr = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -39,9 +39,16 @@ export default function AICredits() {
     {error ? <div role="alert" className="ai-alert">{error}</div> : null}{notice ? <p role="status">{notice}</p> : null}
     <h2>تنظیمات اعتبار</h2>
     {settings ? <div className="ai-form-grid">
-      <label>اعتبار اولیه هر کاربر (توکن وزن‌دار)<input type="number" min={0} value={settings.initial_grant} onChange={e => setSettings({ ...settings, initial_grant: Number(e.target.value) })}/></label>
+      <label>اعتبار اولیه هر کاربر <input type="number" min={0} value={settings.initial_grant} onChange={e => setSettings({ ...settings, initial_grant: Number(e.target.value) })}/></label>
       <label><input type="checkbox" checked={settings.enforce} onChange={e => setSettings({ ...settings, enforce: e.target.checked })}/> رد کردن درخواست جدید وقتی اعتبار تمام شد</label>
     </div> : null}
+    {settings?.usd_toman ? <><h3>قیمت‌گذاری همهٔ موتورها</h3>
+      <p className="eg-muted">اعتبار کم‌شده = هزینهٔ واقعی ما به تومان × ضریب سود ÷ قیمت فروش اعتبار. هزینهٔ جارویس از تعداد توکنش حساب می‌شود و بقیه (Claude، ElevenLabs، گوگل و …) از دلار.
+        الان هر ۱ دلار هزینه {fmt(Math.round(settings.usd_toman * settings.markup / settings.credit_toman_per_million * 1e6))} اعتبار و هر ۱ میلیون توکن جارویس {fmt(Math.round(settings.jarvis_toman_per_million * settings.markup / settings.credit_toman_per_million * 1e6))} اعتبار کم می‌کند.</p>
+      <div className="ai-form-grid">
+        {([["markup", "ضریب سود (۲ = سود ۱۰۰٪)"], ["usd_toman", "نرخ دلار (تومان)"], ["jarvis_toman_per_million", "خرید ۱ میلیون توکن جارویس (تومان)"], ["credit_toman_per_million", "فروش ۱ میلیون اعتبار (تومان)"]] as const).map(([key, label]) =>
+          <label key={key}>{label}<input type="number" min={key === "markup" ? 1 : 0} step={key === "markup" ? 0.1 : 1} value={settings[key]} onChange={e => setSettings({ ...settings, [key]: Number(e.target.value) })}/></label>)}
+      </div></> : null}
     {settings ? <><h3>ضریب مدل‌ها</h3>
       <p className="eg-muted">۱ = قیمت یک توکن ورودی Claude Opus (۴ دلار در میلیون). ضریب هر مدل برای توکن ورودی، خروجی، کش‌خوانده و کش‌نوشته جدا است. نام مدل با نامی که شامل این کلید باشد جور می‌شود (کلید بلندتر برنده است)؛ بقیه مدل‌ها «پیش‌فرض» می‌گیرند.</p>
       <div className="ai-table-wrap"><table><thead><tr><th>کلید مدل</th><th>ورودی</th><th>خروجی</th><th>کش‌خوانده</th><th>کش‌نوشته</th><th/></tr></thead><tbody>

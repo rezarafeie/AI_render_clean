@@ -108,9 +108,17 @@ async def lifespan(app: FastAPI):
         scheduler = asyncio.create_task(scheduler_loop())
     except Exception:
         log.exception("scheduled tasks loop not started")
+    agents = None
+    try:                                              # EditorGPT Pro: follows the Claude Managed Agents sessions of the chats
+        from app.agents.pro.managed import supervisor
+        agents = asyncio.create_task(supervisor())
+    except Exception:
+        log.exception("Pro agent loop not started")
     try:
         yield
     finally:
+        if agents is not None:
+            agents.cancel()
         if scheduler is not None:
             scheduler.cancel()
         telegram.cancel()

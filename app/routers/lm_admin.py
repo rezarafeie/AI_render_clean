@@ -401,6 +401,10 @@ class CreditSettings(Strict):
     weights: dict[str, CreditWeight] = Field(max_length=200)
     default: CreditWeight
     per_call: dict[str, int] = Field(max_length=30)
+    markup: float = Field(default=2, ge=1, le=100)
+    usd_toman: float = Field(default=300_000, gt=0, le=10**9)
+    jarvis_toman_per_million: float = Field(default=117_647, ge=0, le=10**9)
+    credit_toman_per_million: float = Field(default=200_000, gt=0, le=10**9)
 
 
 class CreditPackageBody(Strict):
@@ -457,7 +461,8 @@ def credit_settings_save(body: CreditSettings):
     from app import credits
     return credits.save_settings({"initial_grant": body.initial_grant, "enforce": body.enforce, "weights": _weights_dump(body.weights),
                                   "default": {"in": body.default.in_, "out": body.default.out, "cache": body.default.cache, "write": body.default.write},
-                                  "per_call": body.per_call})
+                                  "per_call": body.per_call, "markup": body.markup, "usd_toman": body.usd_toman,
+                                  "jarvis_toman_per_million": body.jarvis_toman_per_million, "credit_toman_per_million": body.credit_toman_per_million})
 
 
 @router.get("/credits/packages")

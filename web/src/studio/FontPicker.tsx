@@ -48,11 +48,11 @@ function Card({ font, selected, text, onPick, disabled }: { font: ProFont; selec
 }
 
 /** Choose a font: every family with its real letters (live, in the text the person types) and its specimen. `onPick` omitted = just browsing the library. */
-export function FontPicker({ value, onPick, allowed, disabled }: { value?: string; onPick?: (id: string) => void; allowed?: string[]; disabled?: boolean }) {
+export function FontPicker({ value, onPick, allowed, disabled, startOpen, filter }: { value?: string; onPick?: (id: string) => void; allowed?: string[]; disabled?: boolean; startOpen?: boolean; filter?: (font: ProFont) => boolean }) {
   const { fonts, error } = useProFonts();
   const [text, setText] = React.useState("");
-  const [open, setOpen] = React.useState(!value);
-  const list = fonts.filter(font => !allowed || allowed.includes(font.id));
+  const [open, setOpen] = React.useState(startOpen ?? !value);
+  const list = fonts.filter(font => (!allowed || allowed.includes(font.id)) && (!filter || filter(font)));
   const current = list.find(font => font.id === value);
   return <div className="fp" dir="rtl">
     {value && current ? <div className="fp-current"><span>انتخاب‌شده: <b>{current.label}</b> <small dir="ltr">{current.family}</small></span>

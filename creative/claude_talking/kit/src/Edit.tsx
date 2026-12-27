@@ -1,8 +1,9 @@
 import React from 'react';
 import {AbsoluteFill, Img, OffthreadVideo, Sequence, staticFile, useCurrentFrame, continueRender, delayRender, interpolate, spring} from 'remotion';
 import data from './data.json';
-import {coralText, FA, H, INK, MONEY, NASKH, SERIF, SPLIT, W, prog, useSp, useT} from './ui';
+import {CORAL, CORAL2, PAPER, PAPER_ALT, PAPER_END, PAPER_GRAPHIC, coralText, FA, H, INK, MONEY, NASKH, SERIF, SPLIT, W, prog, useSp, useT} from './ui';
 import {OVERLAYS, GP} from './overlays';
+import {CtaEnding, LogoEnding, type CtaData, type Theme} from './Endings';
 import {GRAPHICS as WRITTEN} from './graphics';
 
 /* The fixed engine of the talking-head reel: the speaker (face-tracked, punch on every jump cut), three layouts (full / split / graphic), the zoom-blur
@@ -25,7 +26,7 @@ const faceX = (t: number) => {
 	const b = Math.min(face.length - 1, a + 1);
 	return face[a] + (face[b] - face[a]) * (i - a);
 };
-type Brand = {name: string; title: string; logo: string; dark: boolean; at: number};
+type Brand = {name: string; title: string; logo: string; dark: boolean; at: number; motion?: string};
 const BRAND = ((data as unknown as {brand?: Brand}).brand ?? null) as Brand | null;
 const beatAt = (t: number) => beats.find((b) => t >= b.start && t < b.end) ?? beats[beats.length - 1];
 
@@ -76,7 +77,7 @@ const Leaves: React.FC = () => {
 const isDark = (b: Beat) => b.bg === 'dark';
 const Background: React.FC<{b: Beat}> = ({b}) => {
 	if (isDark(b)) return <AbsoluteFill style={{background: 'radial-gradient(ellipse at 50% 40%, #1d1d20 0%, #0a0a0b 75%)'}} />;
-	const color = b.bg === 'beige' ? '#E6DCCF' : b.layout === 'graphic' ? '#F1EEE8' : '#F3F1EC';
+	const color = b.bg === 'beige' ? PAPER_ALT : b.layout === 'graphic' ? PAPER_GRAPHIC : PAPER;
 	return (
 		<AbsoluteFill style={{background: `radial-gradient(ellipse 90% 70% at 50% 35%, #FFFFFF 0%, ${color} 70%)`}}>
 			<Leaves />
@@ -173,6 +174,10 @@ const NAME_Y = 1838;
 const nameStyle = (size: number, light: boolean, weight = 800): React.CSSProperties => ({fontFamily: `${FA}, Vazirmatn`, fontWeight: weight, fontSize: size,
 	color: light ? INK : '#fff', whiteSpace: 'nowrap', lineHeight: 1.15});
 
+/* The endings after the last word: a call to action, then the logo; the engine picks each one's style for this video. */
+const CTA = ((data as unknown as {cta?: CtaData}).cta ?? null) as CtaData | null;
+const ENDING_THEME: Theme = {bg: PAPER, ink: INK, accent: CORAL, accent2: CORAL2, font: FA, W, H, fps: FPS, light: true};
+
 const BrandBar: React.FC = () => {
 	const t = useCurrentFrame() / FPS;
 	if (!BRAND || !(BRAND.name || BRAND.title)) return null;
@@ -194,7 +199,7 @@ const BrandBar: React.FC = () => {
 
 const BrandLogo: React.FC = () => {
 	const t = useCurrentFrame() / FPS;
-	if (!BRAND || !BRAND.logo) return null;
+	if (!BRAND || !BRAND.logo || (BRAND.motion && BRAND.motion !== 'ring')) return null;
 	const u = t - BRAND.at;                                   // seconds into the ending
 	const inn = prog(t, 0.6, 0.6);
 	const rise = u <= 0 ? 0 : spring({frame: Math.round(u * FPS), fps: FPS, config: {damping: 14, mass: 0.9, stiffness: 90}});
@@ -210,7 +215,7 @@ const BrandLogo: React.FC = () => {
 	const disc = u <= 0;                                       // in the strip: on a small disc so it reads on any picture
 	return (
 		<>
-			{u > 0 ? <AbsoluteFill style={{opacity: bgIn, background: light ? 'radial-gradient(ellipse at 50% 45%, #ffffff 0%, #ECE7DF 75%)' : 'radial-gradient(ellipse at 50% 45%, #232328 0%, #0a0a0b 75%)'}} /> : null}
+			{u > 0 ? <AbsoluteFill style={{opacity: bgIn, background: light ? `radial-gradient(ellipse at 50% 45%, #ffffff 0%, ${PAPER_END} 75%)` : 'radial-gradient(ellipse at 50% 45%, #232328 0%, #0a0a0b 75%)'}} /> : null}
 			{u > 0 ? <svg width={W} height={H} style={{position: 'absolute', left: 0, top: 0}}>
 				<circle cx={W / 2} cy={860} r={R} fill="none" stroke={light ? INK : '#fff'} strokeOpacity={0.85} strokeWidth={5} strokeLinecap="round"
 					strokeDasharray={C} strokeDashoffset={C * (1 - ring)} transform={`rotate(-90 ${W / 2} 860)`} />
@@ -274,7 +279,9 @@ export const Edit: React.FC = () => {
 			})}
 			<Captions />
 			<BrandBar />
+			{CTA ? <CtaEnding cta={CTA} th={ENDING_THEME} hasLogo={Boolean(BRAND && BRAND.logo)} /> : null}
 			<BrandLogo />
+			{BRAND && BRAND.logo && BRAND.motion && BRAND.motion !== 'ring' ? <LogoEnding brand={BRAND} th={{...ENDING_THEME, bg: PAPER_END}} /> : null}
 		</AbsoluteFill>
 	);
 };

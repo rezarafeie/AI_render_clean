@@ -9,7 +9,8 @@ export const H = 1920;
 export const FPS = (data as any).fps as number;
 export const SRC_W = (data as any).video.w as number;
 export const SRC_H = (data as any).video.h as number;
-export const D = 'Doran';
+export const STYLE = ((data as any).style ?? {}) as any;
+export const D = (STYLE.font && STYLE.font.family) || 'Doran';       // Doran unless the person chose another font in the Edit tab
 export const SERIF = 'Playfair Display';
 
 const PALETTES: Record<string, any> = {
@@ -19,8 +20,7 @@ const PALETTES: Record<string, any> = {
 	'black-neon-green': {cream: '#F2FFF6', gold: '#3BE37A', goldGrad: 'linear-gradient(180deg, #D8FFE6 0%, #6EF0A0 50%, #1FA463 100%)', darkGrad: 'linear-gradient(180deg, #123A22 0%, #08170E 55%, #020805 100%)', ink: '#08170E', glow: '200,255,220', leak1: '40,220,120', leak2: '120,255,180', vig: '0,10,4', glass: ['rgba(10,30,18,0.6)', 'rgba(4,12,8,0.5)'], glassBorder: 'rgba(160,255,200,0.28)', pill: 'rgba(4,14,8,0.5)', rule: 'rgba(160,255,200,0.35)'},
 	'coral-beige': {cream: '#FFF8F0', gold: '#F08A6C', goldGrad: 'linear-gradient(180deg, #FFE2D4 0%, #F5A98B 50%, #E8705A 100%)', darkGrad: 'linear-gradient(180deg, #5A3A2E 0%, #2E1C16 55%, #140A07 100%)', ink: '#3A2218', glow: '255,236,225', leak1: '255,140,100', leak2: '255,200,160', vig: '25,8,0', glass: ['rgba(60,34,26,0.55)', 'rgba(24,12,9,0.45)'], glassBorder: 'rgba(255,225,210,0.3)', pill: 'rgba(30,14,10,0.45)', rule: 'rgba(255,225,210,0.35)'},
 };
-export const STYLE = ((data as any).style ?? {}) as any;
-export const P = PALETTES[STYLE.palette] ?? PALETTES['cream-gold-espresso'];
+export const P = STYLE.custom ?? PALETTES[STYLE.palette] ?? PALETTES['cream-gold-espresso'];      // STYLE.custom: the accent colour chosen for this video
 export const CREAM = P.cream as string;
 export const GOLD = P.gold as string;
 export const goldText: React.CSSProperties = {background: P.goldGrad, WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent'};

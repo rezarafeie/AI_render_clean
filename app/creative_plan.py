@@ -25,6 +25,31 @@ import uuid
 WORKFLOW = ("input_received", "analyzing", "awaiting_approval", "approved", "production",
             "quality_evaluation", "user_review", "completed", "failed")
 
+# The engines that choose the film's accent colour themselves (from the video's footage and topic) unless the person names one: render_settings["accent_user"].
+AUTO_ACCENT_STYLES = ("premium", "premium_motion", "talking_5")
+
+
+def film_font_view(style: str, settings: dict) -> dict:
+    """The premium film's own Persian font: Doran unless the person chose another (the list itself is fetched by the Edit tab only when it is opened)."""
+    from creative import font_catalog
+    chosen = font_catalog.get(str(settings.get("film_font") or "doran")) or font_catalog.get("doran") or {}
+    return {"film_font": chosen.get("id", "doran"), "film_font_label": chosen.get("label") or chosen.get("family") or "Doran",
+            "film_font_supported": style in ("premium", "premium_motion")}
+
+
+def accent_view(style: str, status: dict, settings: dict) -> dict:
+    """What the plan shows for the colour: the person's own choice, else (auto engines) the colour the engine chose, else the style's default; always with its plain name."""
+    from creative.film_color import clean_hex, color_name
+    user = clean_hex(settings.get("accent_user"))
+    if not user:                                   # «رنگ رو آبی کن» in the chat only changes the title colour: that is the person's choice too
+        title = clean_hex(settings.get("title_color"))
+        user = title if title and title.upper() != "#F5B800" else ""
+    auto_engine = style in AUTO_ACCENT_STYLES
+    chosen = clean_hex(status.get("engine_accent")) if auto_engine else ""
+    colour = user or chosen or clean_hex(settings.get("title_color")) or "#F5B800"
+    return {"accent_color": colour, "accent_name": color_name(colour), "accent_auto": bool(auto_engine and not user), "accent_user": bool(user), "accent_known": bool(user or chosen or not auto_engine)}
+
+
 STYLES = {
     "talking_1": {
         "label": "کلاسیک صحبتی", "summary": "تمام‌قاب روی گوینده با جامپ‌کات، هوک ثابت بالای تصویر و چند لحظهٔ سیاه‌وسفید برای جمله‌های مهم.",
@@ -148,8 +173,9 @@ def build_talking(status: dict, *, sentences: list[dict], video_seconds: float, 
         "duration_s": round(video_seconds, 1),
         "style": ({"id": style, "label": "فقط زیرنویس", "summary": "ویدیوی شما همان‌طور که هست می‌ماند و فقط زیرنویس هم‌زمان با گفتار روی آن می‌آید؛ بدون برش، زوم، هوک یا لوگو.", "complexity": "ساده"}
                   if settings.get("captions_only") else {"id": style, "label": info["label"], "summary": info["summary"], "complexity": info["complexity"]}),
-        "look": {"preset": look_of(grade), "grade": grade, "accent_color": settings.get("title_color") or "#F5B800",
+        "look": {"preset": look_of(grade), "grade": grade, **accent_view(style, status, settings),
                  "caption_font": settings.get("caption_font") or "default",
+                 **film_font_view(style, settings),
                  "zoom": (settings.get("zoom") or {}).get("amount", 100),
                  "bottom_shade": settings.get("bottom_shade", 0),
                  "key_moments": bool(settings.get("key_moments_enabled", True)),
@@ -235,7 +261,7 @@ def approve(state: dict, version_id: str) -> dict:
 
 # -- manual plan edits ----------------------------------------------------------------------------
 
-EDITABLE = {"hook", "hook_highlight", "look", "accent_color", "caption_font", "zoom", "key_moments",
+EDITABLE = {"hook", "hook_highlight", "look", "accent_color", "accent_auto", "caption_font", "film_font", "zoom", "key_moments",
             "logo_enabled", "logo_motion", "name", "tagline", "cta", "concept_id", "style", "timeline_edits", "broll_edits",
             "music", "music_mix", "cold_open", "cold_open_sentence", "key_moment_effect", "zoom_enabled", "zoom_base", "zoom_close", "bottom_shade",
             "grade_auto", "brightness", "contrast", "saturation", "temperature", "framing_auto", "shift_x", "shift_y"}
@@ -310,8 +336,24 @@ def talking_edits(content: dict, edits: dict, status: dict) -> dict:
         colour = str(edits["accent_color"] or "").upper()
         if not re.fullmatch(r"#[0-9A-F]{6}", colour):
             raise PlanError("رنگ تأکیدی باید به شکل ‎#RRGGBB‎ باشد.")
-        settings["title_color"] = colour; profile["accent_color"] = colour; touched = True
-        applied.append(f"رنگ تأکیدی {colour}")
+        from creative.film_color import color_name
+        settings["title_color"] = colour; settings["accent_user"] = colour; profile["accent_color"] = colour; touched = True
+        applied.append(f"رنگ فیلم: {color_name(colour)}")
+    if edits.get("accent_auto") is True and "accent_color" not in edits:
+        settings.pop("accent_user", None); touched = True
+        applied.append("رنگ فیلم: انتخاب خودکار موتور")
+    if "film_font" in edits:
+        from creative import font_catalog
+        wanted = str(edits["film_font"] or "doran")
+        font = font_catalog.get(wanted)
+        if not font or not font.get("faces") or font.get("builtin"):
+            raise PlanError("این فونت برای فیلم پشتیبانی نمی‌شود.")
+        if wanted == "doran":
+            settings.pop("film_font", None)
+        else:
+            settings["film_font"] = wanted
+        touched = True
+        applied.append(f"فونت فیلم: {font.get('label') or font['family']}")
     if "caption_font" in edits:
         if edits["caption_font"] not in FONTS:
             raise PlanError("این فونت برای کپشن پشتیبانی نمی‌شود.")
@@ -434,6 +476,18 @@ def talking_edits(content: dict, edits: dict, status: dict) -> dict:
     return {"engine": engine, "profile": profile, "reanalyze": reanalyze, "applied": applied}
 
 
+def _accent_line(look: dict) -> str:
+    """The colour line of the plan message, in plain words (never a bare «#F5B800»)."""
+    name, grade = look.get("accent_name") or "", LOOKS.get(look.get("preset"), {}).get("label", "رنگ سفارشی")
+    if look.get("accent_auto") and not look.get("accent_known"):
+        return "• رنگ فیلم: خودکار؛ موتور از روی رنگ‌های خود ویدیو و حال‌وهوای موضوع انتخاب می‌کند (برای تغییر در تب Edit انتخاب کنید یا همین‌جا بنویسید «رنگ رو آبی کن»)"
+    if look.get("accent_auto"):
+        return f"• رنگ فیلم: {name} (انتخاب خودکار موتور؛ برای تغییر در تب Edit انتخاب کنید یا همین‌جا بنویسید «رنگ رو آبی کن»)"
+    if look.get("accent_user"):
+        return f"• رنگ فیلم: {name} (انتخاب شما)"
+    return f"• رنگ تأکیدی: {name} · {grade}"
+
+
 def summary_text(content: dict, version: dict) -> str:
     """Short chat message for a new plan version; the full plan is at the top of the Edit tab."""
     hook = content["hook"]["text"]
@@ -441,7 +495,7 @@ def summary_text(content: dict, version: dict) -> str:
              f"• ایده: {content['concept']['name'] or '—'}" + (f" — {content['concept']['angle']}" if content['concept']['angle'] else ""),
              f"• سبک: {content['style']['label']} ({content['style']['complexity']})",
              f"• هوک: «{hook}»" if hook else "",
-             f"• رنگ تأکیدی {content['look']['accent_color']} · {LOOKS.get(content['look']['preset'], {}).get('label', 'رنگ سفارشی')}"]
+             _accent_line(content["look"])]
     render = (content.get("estimate") or {}).get("render")
     if render:
         lines.append(f"• زمان رندر تخمینی: {round(render['low_s'] / 60, 1)} تا {round(render['high_s'] / 60, 1)} دقیقه")

@@ -6,8 +6,8 @@ from app.studio_store import repo, run
 def ensure_available(mode):
     store.validate_mode(mode)
     if mode == "pro":
-        import os
-        if len(os.environ.get("PRO_WORKER_SECRET", "")) < 32:
+        from app.agents.pro import managed
+        if not managed.configured():
             raise ValueError("EditorGPT Pro روی این سرور فعال نیست.")
     if mode == "medium":
         from app.agents.medium.checkpoints import available
@@ -47,7 +47,7 @@ def execute_run(run_id, user):
 async def dispatch(run_id, user, *, lite_dispatch=None):
     record = await store.get_run(run_id, user)
     if record["agent_mode"] == "pro":
-        # the agent worker container takes queued Pro runs itself (/internal/pro/claim); nothing runs in this process
+        # app.agents.pro.managed.supervisor takes the queued run and follows its Claude Managed Agents session
         from app.studio_store import repo
         await repo.emit(record["conversation_id"], "work.state", {"busy": True, "agent_mode": "pro", "run_id": run_id})
         try:                                                # a Pro chat gets a made title like Lite's and Medium's (only its first message)

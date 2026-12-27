@@ -13,7 +13,7 @@ import os
 import logging
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -185,6 +185,26 @@ class Repository:
             rows = [v for v in _read()["conversations"].values() if v["user_key"] == user_key]
         return sorted(copy.deepcopy(rows), key=lambda item: item["updated_at"], reverse=True)
 
+    async def _unsent_attachments(self, db, conversation_id: str, projects: list[dict]) -> list[dict]:
+        """Media attached to the chat (an upload, a Drive/web import, a file of the person's library, a discovered clip) that no message carries yet:
+        they come back into the composer when the chat is opened again, so the first message always shows what it is about, and nothing starts before
+        the person sends it."""
+        try:
+            used: set[str] = set()
+            for (items,) in (await db.execute(select(StudioMessage.attachments).where(StudioMessage.conversation_id == conversation_id))).all():
+                used.update(str(x) for x in (items or []))
+            for project in projects:
+                used.update(str(x) for x in ((project.get("state") or {}).get("attachment_ids") or []))
+            since = datetime.now(timezone.utc) - timedelta(days=3)
+            rows = (await db.execute(select(StudioAttachment).where(StudioAttachment.conversation_id == conversation_id, StudioAttachment.created_at > since)
+                                     .order_by(StudioAttachment.created_at))).scalars()
+            rows = list(rows)
+            sent = {(r.filename, r.size_bytes) for r in rows if r.id in used}          # the same file attached twice (a double click, a library file attached again after the send) is not "unsent"
+            return [{"id": r.id, "kind": r.kind, "filename": r.filename, "mime_type": r.mime_type, "size_bytes": r.size_bytes}
+                    for r in rows if r.id not in used and (r.filename, r.size_bytes) not in sent and r.kind in {"video", "audio", "image"}][-10:]
+        except Exception:
+            return []
+
     async def get_conversation(self, conversation_id: str, user_key: str, *, message_limit: int | None = None) -> dict:
         """The conversation with its messages. With `message_limit` only the newest messages come back (oldest first), `messages_has_more` says whether
         older ones exist, and `events_from` is the last event sequence that predates the first returned message (where the live history should start)."""
@@ -208,6 +228,7 @@ class Repository:
                     value["messages_has_more"] = has_more
                     value["events_from"] = await self._events_before(db, conversation_id, messages[0].created_at) if has_more and messages else 0
                 value["projects"] = [_project(item) for item in projects]
+                value["unsent_attachments"] = await self._unsent_attachments(db, conversation_id, value["projects"])
                 value["actions"] = [{"id": item.id, "project_id": item.project_id, "kind": item.kind,
                                      "status": item.status, "payload": item.payload or {},
                                      "estimated_cost_usd": item.estimated_cost_usd,

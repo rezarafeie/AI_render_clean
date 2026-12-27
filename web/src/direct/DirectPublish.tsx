@@ -178,8 +178,6 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
     suggestionLoaded.current = true;
     write();
   }, [mode, status, write]);
-  const [goal, setGoal] = React.useState<Goal | "">("");
-  const [goalLink, setGoalLink] = React.useState("");
 
   // follow a quick publish until it is published / scheduled / failed: every 3 s, then every 30 s after 15 minutes
   React.useEffect(() => {
@@ -203,17 +201,26 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
 
   const handoff = async () => {
     setBusy("handoff"); setError(""); setHandoffStep(1);
-    const tab = window.open("about:blank", "_blank");            // opened inside the click, so it is not blocked as a pop-up
     const sending = window.setTimeout(() => setHandoffStep(2), 900);
     try {
-      if (goalLink.trim() && !/^https:\/\//.test(goalLink.trim())) throw new Error("لینک باید با https:// شروع شود.");
-      const value = await api.directHandoff({ source, inbox_id: page || undefined, goal: goal || undefined, link: goalLink.trim() });
+      let value = await api.directHandoff({ source, inbox_id: page || undefined });
+      // the page opens only when DirectGPT has the video and its text ready (status «ready»): an earlier link would open an empty page
+      const started = Date.now();
+      while (value.id && value.status !== "ready" && value.status !== "failed" && Date.now() - started < 4 * 60000) {
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+        value = await api.directJob("handoffs", value.id);
+      }
       window.clearTimeout(sending); setHandoffStep(3);
-      if (value.open_url) { if (tab) tab.location.href = value.open_url; else window.open(value.open_url, "_blank"); }
-      else tab?.close();
-      await new Promise(resolve => window.setTimeout(resolve, 600));
+      if (value.status === "failed") throw new Error(value.error || "آماده‌سازی در دایرکت جی‌پی‌تی ناموفق بود؛ دوباره امتحان کنید.");
+      if (value.status !== "ready") throw new Error("دایرکت جی‌پی‌تی هنوز ویدیو را آماده نکرده است؛ چند دقیقه بعد دوباره دکمه را بزنید.");
+      if (value.open_url) {
+        const tg = (window as any).Telegram?.WebApp;
+        if (tg?.openLink) tg.openLink(value.open_url);                       // inside Telegram: its own browser, no «about:blank» prompt
+        else window.open(value.open_url, "_blank");                           // if a pop-up blocker stops it, the button below opens it
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 400));
       setJob(value);
-    } catch (e) { window.clearTimeout(sending); tab?.close(); setError(clean(e)); } finally { setBusy(""); setHandoffStep(0); }
+    } catch (e) { window.clearTimeout(sending); setError(clean(e)); } finally { setBusy(""); setHandoffStep(0); }
   };
 
   const days = React.useMemo(() => Array.from({ length: 60 }, (_, i) => {
@@ -259,8 +266,8 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
       <button className="btn btn-primary" type="button" disabled={!!busy} style={{ background: "#0d0d0d", color: "#fff" }} onClick={() => void goConnect()}>
         <DirectLogo size={18}/>{busy === "connect" ? "در حال باز کردن…" : "اتصال به دایرکت جی‌پی‌تی"}</button></div>;
     if (job?.kind === "handoff") return <div style={{ display: "grid", gap: 12 }}>
-      <p role="status">ویدیو به دایرکت جی‌پی‌تی رفت. صفحهٔ انتشار در تب جدید باز شد؛ پیج، کپشن و زمان را آنجا بررسی و منتشر کنید.</p>
-      {job.open_url ? <a className="btn btn-secondary" href={job.open_url} target="_blank" rel="noreferrer">باز کردن دوباره در دایرکت</a> : null}</div>;
+      <p role="status">ویدیو آماده شد و صفحهٔ انتشار دایرکت جی‌پی‌تی باز می‌شود؛ پیج، کپشن و زمان را آنجا بررسی و منتشر کنید. اگر باز نشد، دکمهٔ زیر را بزنید.</p>
+      {job.open_url ? <a className="btn btn-secondary" href={job.open_url} target="_blank" rel="noreferrer">باز کردن صفحهٔ انتشار</a> : null}</div>;
     if (job?.kind === "publish") {
       const done = job.status === "published", failed = job.status === "failed", scheduled = job.status === "scheduled";
       return <div style={{ display: "grid", gap: 12 }}>
@@ -288,17 +295,10 @@ function PublishSheet({ source, sourceKey, onClose }: { source: DirectSource; so
           <ol className="dp-steps">{sendingSteps.map((text, n) => ({ text, state: n + 1 < handoffStep ? "done" : n + 1 === handoffStep ? "active" : "todo" })).map(step =>
             <li key={step.text} data-state={step.state}><span aria-hidden="true">{step.state === "done" ? "✓" : step.state === "active" ? <span className="spinner dp-spin"/> : "•"}</span>{step.text}</li>)}</ol>
         </div> : <div className="dp-ready">
-          <div className="dp-ready-head"><b>هدف این پست چیست؟</b><small>اختیاری. کپشن، کلمهٔ کلیدی، دایرکت و جواب کامنت‌ها را دایرکت جی‌پی‌تی از روی متن ویدیو می‌نویسد و آنجا قابل ویرایش است.</small></div>
-          <div className="dp-row" role="radiogroup" aria-label="هدف">
-            {GOALS.map(g => <label key={g.id} className="dp-chip"><input type="radio" name="dp-goal" checked={goal === g.id} onChange={() => setGoal(goal === g.id ? "" : g.id)}
-              onClick={() => { if (goal === g.id) setGoal(""); }}/>{g.text}</label>)}
-          </div>
-          {goal === "lead" || goal === "consult" || goal === "content" ? <label>لینک (اختیاری)<input className="input" dir="ltr" value={goalLink} onChange={e => setGoalLink(e.target.value)} placeholder="https://"/></label> : null}
-          {goal === "api" || goal === "agent" ? <small className="set-hint">{goal === "api" ? "آدرس API را در دایرکت جی‌پی‌تی وارد کن و «بنویس» را بزن." : "دستیار را در دایرکت جی‌پی‌تی انتخاب کن و «بنویس» را بزن."}</small> : null}
+          <div className="dp-ready-head"><b>فقط یک دکمه</b><small>اطلاعات و متن ویدیو برای دایرکت جی‌پی‌تی فرستاده می‌شود. کپشن، کلمهٔ کلیدی، دایرکت، جواب کامنت‌ها و هدف پست را خودش از روی ویدیو می‌نویسد و می‌چیند؛ هر چه خواستید همان‌جا عوض می‌کنید.</small></div>
         </div>}
         <button type="button" className="btn btn-primary dp-cta" disabled={!!busy} onClick={() => void handoff()}>
           <DirectLogo size={18}/>{sendingNow ? "در حال فرستادن…" : "باز کردن در دایرکت جی‌پی‌تی"}</button>
-        <button type="button" className="dp-quick-link" disabled={!!busy} onClick={() => setMode("quick")}>یا انتشار سریع از همین‌جا</button>
       </div>;
     }
     return <form className="dp-form" onSubmit={e => { e.preventDefault(); void quick(); }}>

@@ -101,6 +101,10 @@ async def signup(body: SignupBody, request: Request):
         if msg == "DUPLICATE_EMAIL":
             raise HTTPException(409, "An account with this email already exists")
         raise HTTPException(422, msg)
+    from . import signup_alert
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    signup_alert.fire(source="password", user_id=user.id, name=user.name, email=user.email,
+                      ip=forwarded or (request.client.host if request.client else ""), agent=request.headers.get("user-agent", ""))
     result = (await auth.db_login(user.email, body.password)
               if auth.USE_DB else auth.login(user.email, body.password))
     return _token_response(result, request, status_code=201)

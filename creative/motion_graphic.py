@@ -469,7 +469,7 @@ PERSIAN TYPOGRAPHY (breaking these breaks the text)
 - Line-height at least 1.35 for Persian. Leave room: a headline of N words in a 900 px column needs about N x 110 px at 120 px type.
 
 DESIGN
-- USE THE WHOLE FRAME: spread content over the full safe area (vertical: y 220-1540); never leave the lower third or the sides empty. Fewer, larger
+- USE THE WHOLE FRAME: spread content over the safe area ABOVE the caption band (vertical: y 220-1290; y 1320-1640 belongs to the narration captions, keep every element, line, floor and figure out of it); never leave the middle or the sides empty. Fewer, larger
   elements beat many small ones. No text under 36 px anywhere (labels 40 px+, body 44 px+).
 - Hook: something moves in the first 0.5 s and the subject is clear by 2 s. One idea per scene, 3-6 s each, few words, very large type
   (headlines 110-300 px, body at least 44 px on a 1080-wide frame). Vertical: keep key content between y=220 and y=1540 (apps cover the edges).
@@ -745,7 +745,7 @@ THE CONTRACT
   tl.fromTo/tl.from/tl.to/tl.set or the HM helpers; never gsap.* directly, timers, Date, Math.random, window, fetch. Anything that appears later must start
   hidden through its own entrance tween.
 - update_js (optional): the BODY of update(t) for per-frame effects that depend only on t (counters, typing, streaming words, bars).
-- Use the whole frame: the scene must look complete at every moment from T+1 s on, with nothing important in the lower third missing. No overlapping text.
+- Use the whole frame above the caption band (y 220-1290): the scene must look complete at every moment from T+1 s on. Nothing of the scene inside y 1320-1640 (the narration captions sit there). No overlapping text.
 """
 
 

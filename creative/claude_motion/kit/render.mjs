@@ -6,8 +6,12 @@ import path from 'path';
 import fs from 'fs';
 const [mode, ...rest] = process.argv.slice(2);
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE || undefined;
+let serveUrl = '';
+// The webpack bundle (30-140 MB in /tmp) was never removed: 5.4 GB of them filled the server's data disk on 2026-12-24 and stopped the job queue.
+const tidy = () => { try { if (serveUrl && serveUrl.includes('remotion-webpack-bundle')) fs.rmSync(serveUrl, {recursive: true, force: true}); } catch {} };
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => { tidy(); process.exit(1); });
 try {
-  const serveUrl = await bundle({entryPoint: path.resolve('src/index.ts'), publicDir: path.resolve('public'), onProgress: () => {}});
+  serveUrl = await bundle({entryPoint: path.resolve('src/index.ts'), publicDir: path.resolve('public'), enableCaching: false, onProgress: () => {}});
   const probe = mode === 'stills';
   const composition = await selectComposition({serveUrl, id: 'Main', browserExecutable, inputProps: {probe}});
   if (mode === 'stills') {
@@ -27,7 +31,7 @@ try {
     const output = rest[0] || 'out/video.mp4';
     const total = composition.durationInFrames;
     const step = Number(process.env.REMOTION_CHUNK_FRAMES || 900);
-    const options = {composition, serveUrl, codec: 'h264', crf: 18, pixelFormat: 'yuv420p', muted: true, browserExecutable,
+    const options = {composition, serveUrl, codec: 'h264', crf: 22, pixelFormat: 'yuv420p', muted: true, browserExecutable,
       concurrency: Number(process.env.REMOTION_CONCURRENCY || 2),
       // Remotion sizes its video cache from the HOST's memory, not the container's limit: on a small worker pod that gets the render killed (out-of-memory). Fixed caps keep it inside the pod.
       offthreadVideoCacheSizeInBytes: Number(process.env.REMOTION_VIDEO_CACHE_MB || 320) * 1024 * 1024, mediaCacheSizeInBytes: 256 * 1024 * 1024, offthreadVideoThreads: 1};
@@ -62,7 +66,9 @@ try {
     }
     console.log('DONE');
   }
+  tidy();
 } catch (error) {
+  tidy();
   console.log('RENDER_ERROR ' + String(error && (error.stack || error.message) || error).replace(/\s+/g, ' ').slice(0, 3000));
   process.exit(2);
 }

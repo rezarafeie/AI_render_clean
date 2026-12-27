@@ -91,6 +91,10 @@ Operations (use exactly these):
 - {"op":"set_render","settings":{ any of: "title_color":"#RRGGBB", "zoom_amount":0-200, "base_scale":100-180,"close_scale":100-220,"first_key_moment_enabled":bool,"bottom_shade":0-60,"zoom_enabled":bool, "outro_logo":bool,
     "key_moments":bool, "brightness":-30..30, "contrast":50..160, "saturation":0..180, "temperature":-50..50, "vignette":0..100 }}
     (a "cinematic" look = lower saturation, slightly higher contrast, warmer temperature and stronger vignette; "more energy" = larger zoom_amount)
+    "title_color" is the FILM's colour (graphics, highlights, ending): include it ONLY when the creator asks for a colour for the film itself, and then use EXACTLY the colour
+    they named, never a "safer" one for legibility (the engine handles it: black "#111111" makes a black film with white marks, white "#FFFFFF" a white-and-silver one).
+    If they name several colours, the one asked for as the film's main colour (usually the first) goes in title_color. A colour of something else (clothes, wall, background,
+    a logo, one word) is not the film's colour. If they name no colour, leave title_color out; never choose one yourself.
     Frame zoom/crop means base_scale and close_scale, NOT zoom_amount (animation strength).
     A 10% larger full frame multiplies current base_scale and close_scale by 1.1.
     Disabling first_key_moment_enabled removes ONLY the opening teaser, keeping other moments.

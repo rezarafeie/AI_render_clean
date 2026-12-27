@@ -1,5 +1,5 @@
 import React from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useNavigate, useSearchParams } from "react-router-dom";
 import { api, HomeStatus, HomeSuggestion, StudioHome } from "../api";
 import { Icon, IconName } from "../components/Icon";
 import { ConfirmDelete, DeleteTarget } from "../components/ConfirmDelete";
@@ -7,6 +7,10 @@ import { ScrollRow } from "../components/ScrollRow";
 import { AuthenticatedMedia } from "../AuthenticatedMedia";
 import { displayTitle, relativeTime } from "../format";
 import { parseTime } from "./model";
+import { FirstVideoWizard, ONBOARDING_DONE } from "./Onboarding";
+
+const onboardingDone = () => { try { return localStorage.getItem(ONBOARDING_DONE) === "1"; } catch { return true; } };
+const markOnboardingDone = () => { try { localStorage.setItem(ONBOARDING_DONE, "1"); } catch { /* storage may be blocked */ } };
 
 /** The chrome of the app is English; only a person's own titles are in their language, so a row never mixes two scripts in its labels. */
 const KIND_LABEL: Record<string, string> = { motion: "Motion graphic", motion_graphic: "Motion graphic", talking: "Talking reel", localize: "Dub & subtitles", chat: "Chat" };
@@ -35,8 +39,17 @@ function RowsSkeleton() {
  * The start page under the composer: up to three suggestions made from the person's own edits (and InstaGPT chats) and the latest three edits each
  * with its real state (InstaGPT has its own button in the header). Everything arrives in one request and shows a skeleton until it does.
  */
-export function StudioHomePage({ composer, authenticated, onPrompt }: { composer: React.ReactNode; authenticated: boolean; onPrompt: (prompt: string) => void }) {
+export function StudioHomePage({ composer, authenticated, onPrompt, onGuidedStart }: { composer: React.ReactNode; authenticated: boolean; onPrompt: (prompt: string) => void;
+  /** The guided first video: its message and file go to the composer, which uploads and sends them as usual. */
+  onGuidedStart?: (prompt: string, files: File[]) => void }) {
   const navigate = useNavigate();
+  const [guided, setGuided] = React.useState<boolean | null>(null);     // null = decided by whether the person has made anything yet
+  const [params, setParams] = useSearchParams();
+  React.useEffect(() => {                                                // /studio?guide=1 (Settings → "Show the tutorial") opens it again
+    if (params.get("guide") !== "1") return;
+    setGuided(true);
+    const next = new URLSearchParams(params); next.delete("guide"); setParams(next, { replace: true });
+  }, [params, setParams]);
   const [home, setHome] = React.useState<StudioHome | null>(null);
   const [better, setBetter] = React.useState<HomeSuggestion[] | null>(remembered);
   const [failed, setFailed] = React.useState(false);
@@ -65,10 +78,20 @@ export function StudioHomePage({ composer, authenticated, onPrompt }: { composer
     return () => window.clearInterval(timer);
   }, [running]);
 
+  const showGuide = Boolean(onGuidedStart) && authenticated && (guided ?? (Boolean(home) && !home!.recent.length && !onboardingDone()));
+  if (showGuide) return <div className="studio-home">
+    <div className="home-inner home-inner-onboard">
+      <FirstVideoWizard onSkip={() => { markOnboardingDone(); setGuided(false); }}
+        onStart={(prompt, files) => { markOnboardingDone(); setGuided(false); onGuidedStart?.(prompt, files); }}/>
+    </div>
+  </div>;
+
   return <div className="studio-home">
     <div className="home-inner">
       <h1>What would you like to create?</h1>
       {composer}
+      {authenticated && onGuidedStart && home && home.recent.length < 3 ? <button type="button" className="home-guide-link" onClick={() => setGuided(true)}>
+        <Icon name="spark" size={14}/><span>New here? Make your first video step by step</span></button> : null}
       {authenticated ? <>
         <section className="home-suggest" aria-label="Suggestions">
           {loading ? <ChipsSkeleton/> : <ScrollRow>

@@ -76,6 +76,11 @@ export default function Settings() {
                 <button aria-pressed={currentLang() === "fa"} onClick={() => setLang("fa")} data-no-translate>فارسی</button>
               </div></div></div>
           </section>
+          {authenticated ? <section className="set-section" aria-labelledby="set-tutorial">
+            <h2 id="set-tutorial">Tutorial</h2>
+            <div className="set-controls"><div className="set-control"><span><b>Make a video step by step</b><small>The guided start for new users: choose a video type, add your material, connect Telegram and make it.</small></span>
+              <NavLink className="btn btn-sm btn-secondary" to="/studio?guide=1"><Icon name="spark" size={15}/>Show the tutorial</NavLink></div></div>
+          </section> : null}
           <section className="set-section" aria-labelledby="set-appearance">
             <h2 id="set-appearance">Appearance</h2>
             <div className="set-controls"><div className="set-control"><span><b>Theme</b><small>System follows your device automatically.</small></span>

@@ -19,7 +19,6 @@ export function RenderProgress({ project }: { project: StudioProject; hideLabel?
     <div className="meter" data-indeterminate={typeof percent === "number" ? undefined : ""} style={{ ["--value" as string]: `${percent ?? 0}%` }}
       role="progressbar" aria-label="Render progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={typeof percent === "number" ? percent : undefined}/>
     {status.hint ? <p className="rc-hint" data-tone={status.tone}>{status.hint}</p> : null}
-    {frames.length > 0 ? <LiveFrames projectId={project.id} frames={frames}/> : null}
   </div>;
 }
 

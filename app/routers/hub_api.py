@@ -128,6 +128,8 @@ async def _user(request: Request, *, create: bool = False):
         password = secrets.token_urlsafe(32)                    # never used: a hub person signs in through the hub; a reset link sets one if wanted
         try:
             user = await auth.db_register(who["email"], name, password) if auth.USE_DB else auth.register(who["email"], name, password)
+            from app import signup_alert
+            signup_alert.fire(source="hub", user_id=user.id, name=user.name, email=user.email, email_verified=True)
         except ValueError as exc:
             if "DUPLICATE" in str(exc):
                 user = await _find_user(who["email"])

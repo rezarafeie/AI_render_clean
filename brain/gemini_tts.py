@@ -88,19 +88,116 @@ def _direction(tags: list[str]) -> str:
     return f"Read aloud as a natural narrator, in a {tone} tone" if tone else "Read aloud as a natural, clear narrator"
 
 
+_AVALAI_ONE = __import__("threading").Lock()   # AvalAI's account allows only a few requests a minute: its calls go one at a time
+_QUOTA_UNTIL = [0.0]            # Google said «quota exceeded»: the relay is skipped until then and AvalAI reads the text
+
+
+def _avalai_key() -> str:
+    try:
+        from brain import lm_direct
+        return lm_direct.key_for("avalai_tts")
+    except Exception:
+        return os.environ.get("AVALAI_TTS_KEY", "")
+
+
+def _pcm_of(raw: bytes) -> bytes:
+    """AvalAI answers a WAV file (or raw 24 kHz PCM): the 16-bit mono 24 kHz samples the rest of this module works with."""
+    if raw[:4] != b"RIFF":
+        return raw
+    import io
+    import wave
+    with wave.open(io.BytesIO(raw)) as w:
+        frames, rate, channels, width = w.readframes(w.getnframes()), w.getframerate(), w.getnchannels(), w.getsampwidth()
+    if (rate, channels, width) == (RATE, 1, 2):
+        return frames
+    done = subprocess.run(["ffmpeg", "-v", "error", "-f", {1: "u8", 2: "s16le"}.get(width, "s16le"), "-ar", str(rate), "-ac", str(channels), "-i", "pipe:0",
+                           "-f", "s16le", "-ar", str(RATE), "-ac", "1", "pipe:1"], input=frames, capture_output=True, check=True)
+    return done.stdout
+
+
+def _avalai(body: dict, started: float) -> bytes:
+    """The same Gemini voice through AvalAI (its native generateContent route), when Google's own quota is used up or the relay is down."""
+    key = _avalai_key()
+    if not key:
+        raise RuntimeError("AvalAI speech key is not configured")
+    name = os.environ.get("AVALAI_TTS_MODEL", "gemini-3.8-flash-tts")
+    with _AVALAI_ONE:
+        return _avalai_one(body, started, key, name)
+
+
+_AVALAI_NEXT = [0.0]            # when AvalAI accepts the next request (its x-ratelimit-reset-requests; this account: one request a minute)
+
+
+def _reset_seconds(response: httpx.Response) -> float:
+    raw = str(response.headers.get("x-ratelimit-reset-requests") or response.headers.get("retry-after") or "")
+    try:
+        return sum(float(n) * {"ms": 0.001, "h": 3600, "m": 60, "s": 1, "": 1}[u] for n, u in re.findall(r"([\d.]+)\s*(ms|h|m|s|)", raw)) if raw else 0.0
+    except (KeyError, ValueError):
+        return 0.0
+
+
+def _avalai_one(body: dict, started: float, key: str, name: str) -> bytes:
+    last = ""
+    for _ in range(14):                              # paced to the account's limit; a refused call is not billed
+        time.sleep(max(0.0, _AVALAI_NEXT[0] - time.time()))
+        try:
+            response = httpx.post(f"https://api.avalai.ir/v1beta/models/{name}:generateContent", json=body,
+                                  headers={"Content-Type": "application/json", "x-goog-api-key": key}, timeout=httpx.Timeout(150.0, connect=20.0))
+        except httpx.HTTPError as exc:
+            last = f"{type(exc).__name__}: {exc}"
+            _AVALAI_NEXT[0] = time.time() + 10
+            continue
+        remaining = response.headers.get("x-ratelimit-remaining-requests")
+        reset = _reset_seconds(response)
+        _AVALAI_NEXT[0] = time.time() + (reset + 1 if (remaining == "0" or response.status_code == 429) and reset else 0 if response.status_code < 300 else 10)
+        if response.status_code in (429, 500, 502, 503, 504):
+            last = f"HTTP {response.status_code}: {response.text[:160]}"
+            continue
+        if response.status_code >= 400:
+            raise RuntimeError(f"AvalAI TTS refused the request (HTTP {response.status_code}): {response.text[:200]}")
+        try:
+            parts = response.json()["candidates"][0]["content"]["parts"]
+            data = next(p["inlineData"]["data"] for p in parts if p.get("inlineData", {}).get("data"))
+        except (KeyError, IndexError, StopIteration, ValueError):
+            last = f"no audio in the answer: {response.text[:160]}"
+            continue
+        pcm = _pcm_of(base64.b64decode(data))
+        if len(pcm) < RATE // 5:
+            last = "the answer's audio is shorter than 0.1 s"
+            continue
+        _charge(response, started, len(pcm), via="avalai", name=name)
+        return pcm
+    raise RuntimeError(f"AvalAI TTS gave no audio after retries ({last})")
+
+
 def _request(text: str, voice: str, direction: str) -> bytes:
-    """One synthesis: 16-bit PCM. A refused request (rate limit, a busy model) is not billed, so it is tried again a few times."""
+    """One synthesis: 16-bit PCM. A refused request (rate limit, a busy model) is not billed, so it is tried again a few times. When Google's quota is
+    used up (or the relay keeps failing) the same voice is read through AvalAI."""
     from app.config import settings
     secret = settings.GEMINI_RELAY_SECRET
-    if not secret:
-        raise RuntimeError("Gemini relay secret is not configured")
     prompt = f"{direction}. Read only the text after the colon, word for word:\n{text}"
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseModalities": ["AUDIO"],
                                  "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name(voice)}}}}}
+    started = time.monotonic()
+    # AvalAI reads every word it is given (a direction in the text is spoken aloud): it gets the narration text alone
+    plain = {"contents": [{"parts": [{"text": text}]}], "generationConfig": body["generationConfig"]}
+    if not secret or time.time() < _QUOTA_UNTIL[0]:
+        return _avalai(plain, started)
+    try:
+        return _relay(body, secret, started)
+    except RuntimeError as exc:
+        if not _avalai_key():
+            raise
+        if "quota" in str(exc).lower() or "RESOURCE_EXHAUSTED" in str(exc):
+            _QUOTA_UNTIL[0] = time.time() + 1800
+        log.warning("gemini tts relay failed (%s); reading through AvalAI", str(exc)[:160])
+        return _avalai(plain, started)
+
+
+def _relay(body: dict, secret: str, started: float) -> bytes:
     headers = {"Content-Type": "application/json", "x-relay-secret": secret, "x-gemini-model": model()}
     last = ""
-    started = time.monotonic()
     for attempt, wait in enumerate((0, 4, 10, 20)):
         if wait:
             time.sleep(wait)
@@ -111,6 +208,8 @@ def _request(text: str, voice: str, direction: str) -> bytes:
             continue
         if response.status_code in (429, 500, 502, 503, 504):
             last = f"HTTP {response.status_code}: {response.text[:160]}"
+            if response.status_code == 429 and ("quota" in response.text.lower() or "RESOURCE_EXHAUSTED" in response.text):
+                break                                  # the day's quota: waiting does not help
             continue
         if response.status_code >= 400:
             raise RuntimeError(f"Gemini TTS refused the request (HTTP {response.status_code}): {response.text[:200]}")
@@ -129,7 +228,7 @@ def _request(text: str, voice: str, direction: str) -> bytes:
     raise RuntimeError(f"Gemini TTS gave no audio after retries ({last})")
 
 
-def _charge(response: httpx.Response, started: float, pcm_bytes: int) -> None:
+def _charge(response: httpx.Response, started: float, pcm_bytes: int, via: str = "gemini-relay", name: str | None = None) -> None:
     """The call on the person's credit and in the request log, like every model call: the tokens Gemini reports (text in, audio out), weighted by the
     credit table («flash_tts» / «pro_tts»); billed to the chat, project and run of the calling engine (its lm_gateway work scope). Never raises."""
     try:
@@ -137,9 +236,10 @@ def _charge(response: httpx.Response, started: float, pcm_bytes: int) -> None:
         meta = response.json().get("usageMetadata") or {}
         tin = int(meta.get("promptTokenCount") or 0)
         tout = int(meta.get("candidatesTokenCount") or 0) or round(pcm_bytes / 2 / RATE * 25)      # audio: 25 tokens a second when not reported
-        record = gw._record("narration", "speech", model(), started, [{"model": model(), "http_status": response.status_code}],
-                            response={"model": model(), "usage": {"input_tokens": tin, "output_tokens": tout}})
-        record.update(provider="gemini", routed_via="gemini-relay", transport="gemini-relay")
+        name = name or model()
+        record = gw._record("narration", "speech", name, started, [{"model": name, "http_status": response.status_code}],
+                            response={"model": name, "usage": {"input_tokens": tin, "output_tokens": tout}})
+        record.update(provider="avalai" if via == "avalai" else "gemini", routed_via=via, transport=via)
         gw._audit(record)
     except Exception:
         log.exception("gemini tts: the call could not be charged")

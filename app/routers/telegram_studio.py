@@ -401,6 +401,13 @@ async def _send_file(token, chat, path, kind):
     raise HTTPException(502, "ارسال فایل به تلگرام انجام نشد.")
 
 
+def _output_name(path, title: str) -> str:
+    """The file's name in the chat: what the video is about, not the engine's file name."""
+    from app import output_names
+    version = int((re.search(r"_v(\d+)\.", path.name) or [0, 0])[1] or 0)
+    return output_names.filename(path.name, title, version=version, suffix=path.suffix or ".mp4")[:200]
+
+
 async def _send_output_file(db, token, chat, conversation, owner, path, size, title, identity, *, link_only=False, caption=None, guard=None, publish=""):
     """Use a file message when possible and a scoped download when Telegram cannot accept it. `caption` replaces the default text; `guard` is
     the account the chat must still be linked to (the owner by default; the administrator for the admin output feed)."""
@@ -414,12 +421,26 @@ async def _send_output_file(db, token, chat, conversation, owner, path, size, ti
     from urllib.parse import quote
     publish_row = [{"text": "📲 انتشار در اینستاگرام (دایرکت‌جی‌پی‌تی)", "web_app": {"url": base + "/studio/" + conversation + "?publish=" + quote(publish, safe="")}}] \
         if publish and guard == owner else None
-    keyboard = ([publish_row] if publish_row else []) + [studio_button]
+    direct_row = None                      # DirectGPT's own Telegram bot (t.me/directgptai) opened with this video: the same hand-over as the panel's button
+    if publish_row:
+        try:
+            from app.routers import direct_link
+            link = await direct_link.telegram_bot_url(str(owner), conversation, publish)
+            if link:
+                direct_row = [{"text": "🤖 انتشار با ربات دایرکت‌جی‌پی‌تی", "url": link}]
+        except Exception:
+            log.warning("DirectGPT bot link could not be made", exc_info=True)
+    keyboard = ([direct_row] if direct_row else []) + [studio_button]
     relay = os.environ.get("EDITOR_TELEGRAM_DOWNLOAD_RELAY_URL")
+    relay_caption = caption
+    # the upload relay (a url button per row above its own Studio button; only the editor's own origins and t.me are accepted there)
+    relay_buttons = [{"text": row[0]["text"], "url": row[0].get("url") or row[0]["web_app"]["url"]} for row in ([direct_row] if direct_row else [])
+                     if (row[0].get("url") or row[0]["web_app"]["url"]).startswith(("https://t.me/", "https://editor.rafiei.co/", "https://editorgpt.ir/"))]
     if not link_only and relay and 18_000_000 < size <= 1_950_000_000:
         endpoint = urlsplit(relay)
         destination = urlunsplit((endpoint.scheme, endpoint.netloc, "/api/upload", "", ""))
         key = f"{PREFIX}multipart:{chat}:{conversation}:{identity}"
+        name = await asyncio.to_thread(_output_name, path, title)
         raw = await db.get(key)
         state = json.loads(raw) if raw else {"offset": 0, "fileId": str(secrets.randbits(62) + 1),
                                              "randomId": str(secrets.randbits(62) + 1), "session": None}
@@ -428,8 +449,9 @@ async def _send_output_file(db, token, chat, conversation, owner, path, size, ti
                 if await db.get(PREFIX + f"tg:{chat}") != guard:
                     raise HTTPException(403, "Telegram account disconnected")
                 response = await client.post(destination, headers=_relay_headers(), json={
-                    **state, "chatId": str(chat), "size": size, "source": ticket, "name": path.name[:200],
-                    "caption": caption, "conversation": conversation,
+                    **state, "chatId": str(chat), "size": size, "source": ticket, "name": name,
+                    "caption": relay_caption, "conversation": conversation,
+                    **({"buttons": relay_buttons} if relay_buttons else {}),
                 })
                 if response.status_code in {401, 404, 405, 413, 422, 501, 503}:
                     break
@@ -438,13 +460,17 @@ async def _send_output_file(db, token, chat, conversation, owner, path, size, ti
                 result = response.json()
                 if result.get("sent") is True:
                     await db.delete(key)
-                    if publish_row:                 # the relay adds only its own Studio button: put the publish button under the video too
-                        message_id = result.get("messageId") or result.get("message_id")
-                        async with httpx.AsyncClient(timeout=30) as client:
-                            edited = await _bot_call(client, token, "editMessageReplyMarkup", {"chat_id": chat, "message_id": int(message_id),
-                                                                                               "reply_markup": {"inline_keyboard": keyboard}}) if message_id else None
-                        if not (edited is not None and edited.is_success and edited.json().get("ok")):
-                            await _send(token, chat, "انتشار همین ویدیو در اینستاگرام با دایرکت‌جی‌پی‌تی:", buttons=[publish_row])
+                    if publish_row:                 # the relay adds only its own Studio button and never says which message it sent: find it, then put the publish button under the same message
+                        message_id = (result.get("messageId") or result.get("message_id") or (result.get("message") or {}).get("message_id")
+                                      or (result.get("result") or {}).get("message_id"))
+                        if message_id:
+                            async with httpx.AsyncClient(timeout=30) as client:
+                                edited = await _bot_call(client, token, "editMessageReplyMarkup", {"chat_id": chat, "message_id": int(message_id),
+                                                                                                   "reply_markup": {"inline_keyboard": keyboard}})
+                            if not (edited is not None and edited.is_success and edited.json().get("ok")):
+                                message_id = None
+                        if not message_id:          # the large-file relay does not say which message it sent: the link is in the caption of that very message, so nothing extra is sent
+                            log.info("telegram relay message could not take the publish button")
                     return
                 offset = result.get("offset")
                 if type(offset) is not int or not state["offset"] < offset <= size:

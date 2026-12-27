@@ -112,7 +112,7 @@ async def update(rid, user, *, status=None, patch=None, claim=None):
     def change(value):
         if claim is not None and value["status"] not in claim: return None
         if status: value["status"] = status
-        value["data"] = {**value["data"], **(patch or {})}
+        value["data"] = {**value["data"], **((patch(value["data"]) if callable(patch) else patch) or {})}      # a function sees the locked row: no lost update
         value["updated_at"] = s.iso(s.now())
         return value
     if s.DB_AVAILABLE:
@@ -130,6 +130,16 @@ async def update(rid, user, *, status=None, patch=None, claim=None):
         value = change(row)
         if value is not None: s._write(data)
         return copy.deepcopy(value)
+
+
+async def running_pro() -> list[dict]:
+    """Pro runs marked `running` (the app continues them after a restart), and cancelled ones (their session may still have to be stopped)."""
+    if not s.DB_AVAILABLE:
+        with s._lock:
+            return [copy.deepcopy(r) for r in s._read().get("agent_runs", {}).values() if r["agent_mode"] == "pro" and r["status"] in {"running", "cancelled"}]
+    async with s.AsyncSessionLocal() as db:
+        rows = (await db.execute(select(StudioAgentRun).where(StudioAgentRun.agent_mode == "pro", StudioAgentRun.status.in_(["running", "cancelled"])))).scalars()
+        return [public(row) for row in rows]
 
 
 async def claim_pro():

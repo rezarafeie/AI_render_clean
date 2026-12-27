@@ -1,49 +1,26 @@
 import React from "react";
 import { api } from "../api";
 import { AuthenticatedMedia } from "../AuthenticatedMedia";
-import { Icon } from "../components/Icon";
 import { faNumber, formatDuration } from "../format";
 import type { PreparedAsset } from "./model";
-
-/** A clip as a still thumbnail (its first frames) that plays in place when clicked. */
-function ClipThumb({ src, label }: { src: string; label: string }) {
-  const video = React.useRef<HTMLVideoElement>(null);
-  const [playing, setPlaying] = React.useState(false);
-  const toggle = () => {
-    const element = video.current;
-    if (!element) return;
-    if (element.paused) { void element.play(); } else { element.pause(); }
-  };
-  return <button type="button" className="act-thumb act-clip" aria-label={label} onClick={toggle}>
-    <AuthenticatedMedia as="video" ref={video} muted playsInline preload="metadata" src={src}
-      onLoadedMetadata={(event: React.SyntheticEvent<HTMLVideoElement>) => { if (!playing) event.currentTarget.currentTime = 0.6; }}
-      onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}/>
-    {playing ? null : <span className="act-play" aria-hidden="true"><Icon name="play" size={16}/></span>}
-  </button>;
-}
+import { MediaStrip } from "./MediaStrip";
 
 /** The files a step prepared, scene by scene: small thumbnails of pictures and clips (a clip plays when clicked) and a slim narration player. */
 export default function AssetList({ assets, projectId }: { assets: PreparedAsset[]; projectId: string }) {
+  // Pictures that share one group title (the frames built so far, the review frames) are ONE row, side by side like a carousel, not one row each.
   const scenes = [...new Set(assets.map(asset => asset.scene))].sort((a, b) => a - b);
+  const keyOf = (scene: number) => { const group = assets.find(asset => asset.scene === scene)?.group; return group && assets.filter(asset => asset.group === group).map(asset => asset.scene).some(other => other !== scene) ? `g:${group}` : `s:${scene}`; };
+  const rows = [...new Set(scenes.map(keyOf))];
   return <section className="act-io act-assets"><h5>فایل‌های آماده</h5>
-    {scenes.map(scene => {
-      const mine = assets.filter(asset => asset.scene === scene);
+    {rows.map(key => {
+      const mine = assets.filter(asset => keyOf(asset.scene) === key).sort((a, b) => a.scene - b.scene);
+      const scene = mine[0]?.scene ?? 0;
       const visuals = mine.filter(asset => asset.kind !== "audio");
       const voices = mine.filter(asset => asset.kind === "audio");
       return <div key={scene} className="act-asset-row">
         <b>{mine[0]?.group || `صحنهٔ ${faNumber(scene)}`}</b>
-        <div className="act-thumbs">
-          {visuals.map(asset => {
-            const src = api.studioJobFileUrl(projectId, asset.src);
-            const caption = asset.label + (typeof asset.duration_s === "number" ? ` · ${formatDuration(asset.duration_s * 1000, true)}` : "");
-            return <figure key={asset.src} className="act-asset">
-              {asset.kind === "image"
-                ? <span className="act-thumb"><AuthenticatedMedia as="img" src={src} alt={asset.label} loading="lazy"/></span>
-                : <ClipThumb src={src} label={caption}/>}
-              <figcaption dir="auto">{caption}</figcaption>
-            </figure>;
-          })}
-        </div>
+        <MediaStrip label={mine[0]?.group || `صحنهٔ ${faNumber(scene)}`} items={visuals.map(asset => ({ src: api.studioJobFileUrl(projectId, asset.src), kind: asset.kind === "image" ? "image" as const : "video" as const,
+          label: asset.label + (typeof asset.duration_s === "number" ? ` · ${formatDuration(asset.duration_s * 1000, true)}` : "") }))}/>
         {voices.map(asset => <div key={asset.src} className="act-voice">
           <AuthenticatedMedia as="audio" controls preload="none" src={api.studioJobFileUrl(projectId, asset.src)}/>
           {asset.text ? <small dir="auto">{asset.text}</small> : null}

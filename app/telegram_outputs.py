@@ -54,7 +54,11 @@ async def _output(conversation_id: str, owner: str, kind: str, data: dict):
         if name:
             path = (directory / name).resolve()
             if path.is_relative_to(directory.resolve()) and media_archive.available(path, owner):
-                return path, str(project.get("title") or "")
+                hook = ""
+                if project["engine"] == "talking":
+                    try: hook = str(talking_reel.load(directory).get("hook") or "")
+                    except Exception: hook = ""
+                return path, hook or str(project.get("title") or "")
     return None
 
 
@@ -333,15 +337,16 @@ async def _user_caption(db, prefix: str, conversation: str, owner: str, kind: st
     if last:
         await db.set(prefix + f"userfeed:ledger:{conversation}", int(last), ex=90 * 86400)
     engine, details = await _engine_line(owner, kind, data, path)
-    lines = ["✅ ویدیوی شما آماده است", "━━━━━━━━━━━━", f"💬 {(chat.title if chat else '') or 'پروژهٔ شما'}"[:120], f"⚙️ موتور: {engine}"]
+    lines = ["✅ ویدیوی شما آماده است", f"💬 {(chat.title if chat else '') or 'پروژهٔ شما'}"[:80]]
     if details:
         lines.append(f"🎬 {details}")
-    lines.append("━━━━━━━━━━━━")
+    credit = []
     if used:
-        lines.append(f"💳 اعتبار مصرف‌شده برای این خروجی: {_number(used)}")
+        credit.append(f"مصرف {_number(used)}")
     if balance is not None and balance >= 0:
-        lines.append(f"💰 اعتبار باقی‌ماندهٔ شما: {_number(balance)}")
-    lines.append("📲 برای انتشار در اینستاگرام دکمهٔ زیر را بزنید؛ برای تغییر، در Studio بنویسید.")
+        credit.append(f"مانده {_number(balance)}")
+    if credit:
+        lines.append("💰 اعتبار: " + " · ".join(credit))
     return "\n".join(lines)[:1000]
 
 

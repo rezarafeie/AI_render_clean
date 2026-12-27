@@ -59,7 +59,6 @@ export function RenderCard({ project, sourceUrl, startedAt, compact, onOpenPrevi
     </div>}
 
     {busy && status ? <RenderProgress project={project}/> : null}
-    {!busy && kept.length ? <div className="rc-progress" dir="rtl"><LiveFrames projectId={project.id} frames={kept} version={fileVersion}/></div> : null}
 
     {view.phase === "done" && output ? <div className="rc-actions">
       <button className="btn btn-sm" onClick={() => void api.downloadAuthenticated(output, `${project.title || "video"}.mp4`)}><Icon name="download" size={15}/>Download</button>
@@ -87,7 +86,6 @@ export function PastRenderCard({ project, version }: { project: StudioProject; v
       <span className="badge"><i/>نسخهٔ قبلی</span>
     </header>
     <div className="rc-frame"><AuthenticatedMedia as="video" controls playsInline preload="metadata" src={output} className="rc-video"/></div>      {/* not in the Preview tab: shown here on desktop too */}
-    {kept.length ? <div className="rc-progress" dir="rtl"><LiveFrames projectId={project.id} frames={kept} version={number}/></div> : null}
     <div className="rc-actions">
       <button className="btn btn-sm" onClick={() => void api.downloadAuthenticated(output, `${project.title || "video"}-v${number}.mp4`)}><Icon name="download" size={15}/>Download</button>
     </div>

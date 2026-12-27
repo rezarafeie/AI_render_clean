@@ -14,6 +14,10 @@ from brain import lm_gateway as gateway
 from brain import lm_adapters as adapters
 
 
+# One credit = one Opus input token ($4 per million), no markup: easy numbers for the balance tests. The real rates are tested in test_managed_agent.py.
+PLAIN = {**credits.DEFAULT_SETTINGS, "markup": 1, "usd_toman": 1, "credit_toman_per_million": 4}
+
+
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
     url = f"sqlite+aiosqlite:///{tmp_path}/c.db"
@@ -24,24 +28,24 @@ def db(tmp_path, monkeypatch):
     asyncio.run(init())
     monkeypatch.setattr(credits, "AsyncSessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     monkeypatch.setattr(credits, "DB_AVAILABLE", True)
-    monkeypatch.setattr(credits, "settings", lambda fresh=False: {**credits.DEFAULT_SETTINGS})
+    monkeypatch.setattr(credits, "settings", lambda fresh=False: {**PLAIN})
     return engine
 
 
 def record(**kw):
-    base = {"id": "r1", "user_id": "7", "route": "script_writer", "endpoint": "chat/completions", "requested_model": "CLAUDE_OPUS_5_5", "actual_model": "CLAUDE_OPUS_5_5",
+    base = {"id": "r1", "user_id": "7", "route": "script_writer", "endpoint": "chat/completions", "requested_model": "claude-opus-5-5", "actual_model": "claude-opus-5-5",
             "status": "success", "input_tokens": 32930, "output_tokens": 3279, "conversation_id": "c1", "project_id": "m1", "project_kind": "motion", "job_id": "m1"}
     return {**base, **kw}
 
 
 def test_opus_cost_matches_the_gateway_price():
-    cost = credits.compute(record())
+    cost = credits.compute(record(), PLAIN)
     assert cost["credits"] == 32930 + 3279 * 5                     # 1 per input token, 5 per output token
-    assert round(cost["credits"] * credits.USD_PER_CREDIT, 4) == 0.1973   # $4 / $20 per million = the real price of that call
+    assert round(cost["credits"] * credits.USD_PER_WEIGHT, 4) == 0.1973   # $4 / $20 per million = the real price of that call
 
 
 def test_cache_tokens_are_priced_apart_and_not_double_counted():
-    cost = credits.compute(record(input_tokens=10000, output_tokens=0, cache_read_tokens=8000, cache_write_tokens=1000))
+    cost = credits.compute(record(input_tokens=10000, output_tokens=0, cache_read_tokens=8000, cache_write_tokens=1000), PLAIN)
     assert cost["credits"] == 1000 * 1.0 + 8000 * 0.1 + 1000 * 1.25
     assert cost["breakdown"]["fresh_in"] == 1000
 
@@ -54,8 +58,8 @@ def test_models_are_matched_by_family_even_through_custom_prefixes():
 
 
 def test_failed_calls_without_tokens_cost_nothing_but_media_costs_a_flat_fee():
-    assert credits.compute(record(status="failed", input_tokens=None, output_tokens=None))["credits"] == 0
-    image = credits.compute(record(route="photorealistic_image", endpoint="images/generations", input_tokens=None, output_tokens=None, requested_model="gemini-3-1-flash-image", actual_model=None))
+    assert credits.compute(record(status="failed", input_tokens=None, output_tokens=None), PLAIN)["credits"] == 0
+    image = credits.compute(record(route="photorealistic_image", endpoint="images/generations", input_tokens=None, output_tokens=None, requested_model="gemini-3-1-flash-image", actual_model=None, provider="openai"), PLAIN)
     assert image["unit"] == "call" and image["credits"] == credits.DEFAULT_SETTINGS["per_call"]["image"]
 
 
@@ -119,7 +123,7 @@ def test_admin_adjustment_and_unlimited(db):
 
 
 def test_enforcement_can_be_switched_off(db, monkeypatch):
-    monkeypatch.setattr(credits, "settings", lambda fresh=False: {**credits.DEFAULT_SETTINGS, "enforce": False})
+    monkeypatch.setattr(credits, "settings", lambda fresh=False: {**PLAIN, "enforce": False})
     asyncio.run(credits.apply("8", -2_000_000, "admin"))
     asyncio.run(credits.require("8"))
 
@@ -196,7 +200,7 @@ def test_weights_table_is_editable_and_changes_the_cost(tmp_path, monkeypatch):
     from app.config import settings as app_settings
     monkeypatch.setattr(app_settings, "JOBS_DIR", str(tmp_path / "jobs"))
     credits._cache.update(at=0.0, value=None)
-    saved = credits.save_settings({"initial_grant": 250000, "weights": {"claude_opus": {"in": 2.0, "out": 10.0, "cache": 0.2, "write": 2.5}}})
+    saved = credits.save_settings({**{k: PLAIN[k] for k in credits.RATES}, "initial_grant": 250000, "weights": {"claude_opus": {"in": 2.0, "out": 10.0, "cache": 0.2, "write": 2.5}}})
     assert saved["initial_grant"] == 250000 and saved["weights"]["claude_opus"]["in"] == 2.0 and "claude_sonnet" in saved["weights"]
     assert credits.compute(record(input_tokens=1000, output_tokens=100))["credits"] == 3000
     credits._cache.update(at=0.0, value=None)
@@ -207,9 +211,9 @@ def test_tables_are_created_on_first_use_without_a_migration(tmp_path, monkeypat
     monkeypatch.setattr(credits, "AsyncSessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     monkeypatch.setattr(credits, "DB_AVAILABLE", True)
     monkeypatch.setattr(credits, "_schema_ready", False)
-    monkeypatch.setattr(credits, "settings", lambda fresh=False: {**credits.DEFAULT_SETTINGS})
+    monkeypatch.setattr(credits, "settings", lambda fresh=False: {**PLAIN})
     assert asyncio.run(credits.account("5"))["balance"] == 1_000_000
-    assert asyncio.run(credits.packages())[0]["id"] == "p1"
+    assert asyncio.run(credits.packages())[0]["id"] == "p0"
 
 
 def test_a_films_calls_count_under_its_chat_even_when_they_carry_no_chat_id(db):

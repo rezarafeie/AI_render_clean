@@ -234,7 +234,10 @@ def draw_video(png: Path, context: str, fmt: str, seconds: float, destination: P
     partial = destination.with_suffix(".part.mp4")
     ff = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", str(FPS), "-i", "-",
                            "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(partial)], stdin=subprocess.PIPE)
-    scale = min(width / img.shape[1], height / img.shape[0])
+    # The drawing sits ABOVE the narration captions (they take the band from 69% of the height down): fitted into y 4%-67% instead of the whole frame,
+    # so a figure's floor line never runs under the caption (2026-12-16).
+    box_top, box_bottom = int(height * 0.04), int(height * 0.67)
+    scale = min(width / img.shape[1], (box_bottom - box_top) / img.shape[0])
     try:
         for f in range(frames):
             t = f / FPS
@@ -244,7 +247,7 @@ def draw_video(png: Path, context: str, fmt: str, seconds: float, destination: P
             pulse = 1.0 + (0.07 * math.sin(2 * math.pi * (t - draw_s) / 1.6) if t > draw_s else 0.0)
             shown = np.clip(imgf * alpha[..., None] * pulse + tip[..., None] * 140, 0, 255).astype(np.uint8)
             zoom = 1.0 + 0.045 * (t / seconds)
-            matrix = np.float32([[scale * zoom, 0, (width - img.shape[1] * scale * zoom) / 2], [0, scale * zoom, (height - img.shape[0] * scale * zoom) / 2]])
+            matrix = np.float32([[scale * zoom, 0, (width - img.shape[1] * scale * zoom) / 2], [0, scale * zoom, box_top + (box_bottom - box_top - img.shape[0] * scale * zoom) / 2]])
             ff.stdin.write(cv2.warpAffine(shown, matrix, (width, height), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0)).tobytes())
         ff.stdin.close()
         if ff.wait() != 0:

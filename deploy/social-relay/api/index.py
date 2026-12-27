@@ -49,6 +49,34 @@ app = FastAPI(title="editor social relay", docs_url=None, redoc_url=None, openap
 class Fetch(BaseModel):
     url: str
     mode: str = "video"          # "page": fetch one public page or file for the editor (its own network cannot reach some hosts)
+                                 # "media": the file at a direct Instagram/Facebook CDN link (the editor resolves the post through its own data API)
+
+
+CDN_HOSTS = {"cdninstagram.com", "fbcdn.net"}
+
+
+def _cdn(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and not parts.username and not parts.password and any(host == h or host.endswith("." + h) for h in CDN_HOSTS)
+
+
+def _media_download(url: str, work: Path) -> tuple[Path | None, str]:
+    """A direct CDN file (no extractor, no login): (file, "") or (None, reason)."""
+    target = work / "video.mp4"
+    size = 0
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"user-agent": BROWSER_UA}), timeout=90) as response, open(target, "wb") as out:
+            if not _cdn(response.geturl()):
+                return None, "redirected off the cdn"
+            while chunk := response.read(CHUNK):
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    return None, "file larger than max-filesize"
+                out.write(chunk)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return None, f"download error {type(exc).__name__}"
+    return (target, "") if size > 2000 else (None, "empty media")
 
 
 def _allowed(url: str) -> bool:
@@ -282,12 +310,22 @@ def fetch(body: Fetch, x_relay_secret: str | None = Header(default=None), x_rela
         raise HTTPException(401, "unauthorized")
     if body.mode == "page":
         return _page(body.url, x_relay_accept or "text/html,application/xhtml+xml,*/*;q=0.8")
-    if not _allowed(body.url):
+    if body.mode == "media":
+        if not _cdn(body.url):
+            raise HTTPException(403, "host_not_allowed")
+        work = Path(tempfile.mkdtemp(prefix="relay-", dir="/tmp"))
+        path, reason = _media_download(body.url, work)
+        info = {"extractor_key": "cdn"}
+        if path is None:
+            shutil.rmtree(work, ignore_errors=True)
+            return JSONResponse({"error": "download_failed", "message": f"[cdn] {reason}"[:600]}, status_code=502)
+        ytdlp_error = api_reason = ""
+    elif not _allowed(body.url):
         raise HTTPException(403, "host_not_allowed")
-    work = Path(tempfile.mkdtemp(prefix="relay-", dir="/tmp"))
-    # yt-dlp (with the logged-in cookies on Vercel) is always tried first; for Instagram the GetInSaver API is the fallback.
-    path, info, ytdlp_error = _ytdlp_download(body.url, work)
-    api_reason = ""
+    else:
+        work = Path(tempfile.mkdtemp(prefix="relay-", dir="/tmp"))
+        path, info, ytdlp_error = _ytdlp_download(body.url, work)
+        api_reason = ""
     if path is None and _instagram(body.url):
         path, api_reason = _api_download(body.url, work)
         if path is not None:

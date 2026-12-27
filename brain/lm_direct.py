@@ -46,6 +46,10 @@ PROVIDERS: dict[str, dict[str, Any]] = {
     # agent that resends its whole conversation every step depends on (Jarvis does not price cache, 2026-11-19). Never a chat fallback.
     "anthropic": {"title": "Anthropic (EditorGPT Pro agent only)", "base_url": ANTHROPIC_RELAY, "model": "claude-opus-5-5", "format": "openai",
                   "group": None, "agent_only": True},
+    # AvalAI (OpenAI-compatible reseller of Claude): a PINNED provider. It is never a general fallback: only a conversation the operator pinned to it
+    # (router settings: global.provider_pins[conversation_or_job_id] = "avalai") talks to it, and then only to it, so its cost can be measured on its own.
+    "avalai": {"title": "AvalAI (pinned conversations only)", "base_url": "https://api.avalai.ir/v1", "model": "claude-opus-5-5", "format": "openai",
+               "group": None, "pinned": True},
     # The account's own ElevenLabs voices (My Voices), through the studio's Vercel relay (ELEVENLABS_PROXY_URL). Speech only: a route lists its models as `elevenlabs:<model>`.
     "elevenlabs": {"title": "ElevenLabs (via Vercel relay)", "base_url": "https://api.elevenlabs.io", "model": "eleven_v4", "format": "elevenlabs", "group": None, "speech_only": True},
 }
@@ -302,7 +306,9 @@ def _prepare(provider: dict, messages: list[dict], *, model: str, tokens: int, t
         headers["x-goog-api-key"] = key
         return key, f"{base}/models/{model}:generateContent", headers, native
     headers["Authorization"] = f"{PROVIDERS[provider['id']].get('auth', 'Bearer')} {key}"
-    if "claude" in (model or "").lower():
+    if "claude" in (model or "").lower() and os.environ.get("LM_CACHE_MARKS", "0").strip().lower() in {"1", "true", "on", "yes"}:
+        # OFF since 2026-12-27: Jarvis bills a marked system prompt but the model does not see it (a code word at its end came back 0 times of 6 marked, 7 of 7
+        # unmarked), so every guide above CACHE_MIN_CHARS was silently ignored. Before switching it on again repeat that test.
         messages = _with_cache_marks(messages)
     body = adapters.payload("chat", model, messages, tokens=tokens, temperature=temperature, extra=extra)
     if provider["id"] == "openai" and re.match(r"(gpt-5|o[134])", model or ""):
@@ -372,7 +378,10 @@ def stream_call(provider: dict, messages: list[dict], *, model: str, tokens: int
     key, url, headers, body = _prepare(provider, messages, model=model, tokens=tokens, temperature=temperature, extra=extra, stream=True)
     started = time.monotonic()
     try:
-        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(timeout, 10)), verify=ssl_context(), follow_redirects=False) as client:
+        # A provider that sends nothing for STALL seconds is stuck (2026-12-16: Opus held a director call silent for the full 600 s before the
+        # fallback answered in 31 s): the read wait is capped so the next provider gets its turn; the whole call still ends at ``timeout``.
+        stall = min(timeout, float(os.environ.get("LM_STREAM_STALL_SECONDS", "180")))
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(timeout, 10), read=stall), verify=ssl_context(), follow_redirects=False) as client:
             with client.stream("POST", url, headers=headers, json=body) as response:
                 if not response.is_success:
                     response.read()
@@ -456,7 +465,8 @@ def usable(providers: list[dict] | None = None, *, google_first: bool = False, k
     now = time.monotonic()
     found = [p for p in (providers or cfg["providers"]) if p["enabled"] and key_for(p["id"]) and _REJECTED.get(p["id"], 0) <= now
              and (kind == "speech" or not PROVIDERS[p["id"]].get("speech_only"))
-             and (kind == "agent" or not PROVIDERS[p["id"]].get("agent_only"))]
+             and (kind == "agent" or not PROVIDERS[p["id"]].get("agent_only"))
+             and not PROVIDERS[p["id"]].get("pinned")]
     if google_first:
         # Gemini/Google models are asked of Google itself before any reseller.
         found.sort(key=lambda p: 0 if p["id"] == "gemini" else 1)
@@ -557,8 +567,16 @@ def models_for(provider: dict, candidates: list[str], limit: int = 3) -> list[st
     return named[:limit] or [model_for(provider, candidates)]
 
 
+def pinned_providers(only: list[str] | None) -> list[dict]:
+    """The providers a conversation was pinned to: on, with a key, whatever the master switch says (the pin is the operator's explicit choice)."""
+    return [p for p in config()["providers"] if only and p["id"] in only and PROVIDERS[p["id"]].get("pinned") and p["enabled"] and key_for(p["id"])]
+
+
 def _chat_attempts(candidates: list[str], only: list[str] | None) -> list[tuple[dict, str]]:
     pairs = []
+    pinned = pinned_providers(only)
+    if pinned:
+        return [(p, p["model"]) for p in pinned]        # a pinned conversation is answered by its provider alone
     for provider in usable(google_first=any(str(c).startswith("google:") for c in candidates[:1])):
         if only and provider["id"] not in only:
             continue                                   # the caller allows only these providers (no weaker model answers in their place)
@@ -598,6 +616,9 @@ def try_fallback(messages: list[dict], *, candidates: list[str], tokens: int, te
 
 def _stream_attempts(candidates: list[str], only: list[str] | None = None) -> list[tuple[dict, str]]:
     """(provider, model) pairs in priority order: the route's own models first (as the route lists them), then each usable provider's default."""
+    pinned = pinned_providers(only)
+    if pinned:
+        return [(p, p["model"]) for p in pinned]
     providers = {p["id"]: p for p in usable(google_first=any(str(c).startswith("google:") for c in candidates[:1])) if not only or p["id"] in only}
     by_group = {PROVIDERS[pid]["group"]: pid for pid in PROVIDERS if PROVIDERS[pid].get("group")}
     pairs: list[tuple[dict, str]] = []

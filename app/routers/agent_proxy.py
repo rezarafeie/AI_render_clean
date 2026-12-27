@@ -73,10 +73,36 @@ def _spent(record: dict) -> int:
 PROVIDER_ORDER = ("anthropic", "jarvis")
 
 
-def _provider(skip: tuple = ()) -> tuple[str, dict[str, str]]:
-    """The model provider for Pro: Anthropic's API when its key is saved (AI models → direct providers), else Jarvis. `skip`: providers not to use
-    for this call (the Anthropic relay failed or cannot take the request)."""
+_PIN_LAST: dict = {}
+_PIN_GAP = {"avalai": 32.0}          # seconds between two calls to a pinned provider (AvalAI tier 1: 2 requests a minute for Opus)
+_PIN_LOCK = asyncio.Lock()
+
+
+async def _pinned_turn(pin: str) -> None:
+    """One call at a time to a pinned provider, spaced by its gap, so a low-tier rate limit is kept instead of hit."""
+    gap = _PIN_GAP.get(pin, 0.0)
+    async with _PIN_LOCK:
+        wait = _PIN_LAST.get(pin, 0.0) + gap - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _PIN_LAST[pin] = time.monotonic()
+
+
+def _caches(endpoint: str) -> bool:
+    """Endpoints that price the prompt cache like Anthropic (a read at a twentieth of input): Anthropic's own relay and a pinned AvalAI."""
     from brain import lm_direct
+    return endpoint == ANTHROPIC_RELAY or endpoint.startswith(lm_direct.PROVIDERS["avalai"]["base_url"].rstrip("/"))
+
+
+def _provider(skip: tuple = (), pin: str | None = None) -> tuple[str, dict[str, str]]:
+    """The model provider for Pro: Anthropic's API when its key is saved (AI models → direct providers), else Jarvis. `skip`: providers not to use
+    for this call (the Anthropic relay failed or cannot take the request). `pin`: a provider the operator pinned this chat to (AvalAI): it alone answers."""
+    from brain import lm_direct
+    if pin:
+        pinned = lm_direct.pinned_providers([pin])
+        if not pinned:
+            raise HTTPException(503, f"the pinned provider {pin} has no key or is off")
+        return pinned[0]["base_url"].rstrip("/") + "/messages", {"x-api-key": lm_direct.key_for(pin)}
     ready = {p["id"]: p for p in lm_direct.usable(kind="agent")}
     for pid in PROVIDER_ORDER:
         if pid in skip:
@@ -123,7 +149,7 @@ def _billed_usage(usage: dict, endpoint: str) -> dict:
     model; Jarvis reports the same cache fields but bills every input token in full (confirmed by Jarvis, 2026-11-19: ~920K tokens on its side for a
     run our ledger charged as 341K credits). Through Jarvis the cached tokens are therefore charged as plain input. The logged usage keeps the raw
     numbers (cache fields included) inside the audit record's response."""
-    if endpoint == ANTHROPIC_RELAY or not isinstance(usage, dict):
+    if _caches(endpoint) or not isinstance(usage, dict):
         return usage
     cached = int(usage.get("cache_read_input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
     if not cached:
@@ -193,20 +219,23 @@ async def run_ledger_cached(records) -> dict:
 async def _add_spent(claims: dict, credits: int, usage: dict) -> None:
     if credits <= 0:
         return
-    record = await _run_of(claims)
-    state = dict(record["data"].get("pro") or {})
-    state["spent_credits"] = _spent(record) + credits
-    state["calls"] = int(state.get("calls") or 0) + 1
-    state["input_tokens"] = int(state.get("input_tokens") or 0) + int(usage.get("input_tokens") or 0)
-    state["output_tokens"] = int(state.get("output_tokens") or 0) + int(usage.get("output_tokens") or 0)
-    state["cache_read_tokens"] = int(state.get("cache_read_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0)
-    await store.update(claims["run"], claims["user"], patch={"pro": state})
+    def add(data: dict) -> dict:                          # on the locked row: a message written mid-run (the inbox) is never overwritten
+        state = dict(data.get("pro") or {})
+        state["spent_credits"] = int(state.get("spent_credits") or 0) + credits
+        state["calls"] = int(state.get("calls") or 0) + 1
+        for name, key in (("input_tokens", "input_tokens"), ("output_tokens", "output_tokens"), ("cache_read_tokens", "cache_read_input_tokens")):
+            state[name] = int(state.get(name) or 0) + int(usage.get(key) or 0)
+        return {"pro": state}
+    record = await store.update(claims["run"], claims["user"], patch=add)
+    state = record["data"]["pro"]
     try:
-        state["total_credits"] = max(state["spent_credits"], (await run_ledger([claims["run"]])).get(claims["run"], {}).get("credits", 0))
+        total = max(state["spent_credits"], (await run_ledger([claims["run"]])).get(claims["run"], {}).get("credits", 0))
+        state = {**state, "total_credits": total}
+        await store.update(claims["run"], claims["user"], patch=lambda data: {"pro": {**(data.get("pro") or {}), "total_credits": total}})
     except Exception:
         log.debug("run ledger not read", exc_info=True)
-    await store.update(claims["run"], claims["user"], patch={"pro": state})
-    await repo.emit(claims["cid"], "pro.cost", {"run_id": claims["run"], "spent_credits": state.get("total_credits") or state["spent_credits"], "budget_credits": state.get("budget_credits")})
+    await repo.emit(claims["cid"], "pro.cost", {"run_id": claims["run"], "spent_credits": state.get("total_credits") or state["spent_credits"], "budget_credits": state.get("budget_credits"),
+                                              "elevenlabs_credits": (record["data"].get("managed") or {}).get("eleven_credits") or 0})
 
 
 def _lift_tool_images(data: dict) -> bool:
@@ -366,7 +395,9 @@ async def messages(request: Request):
     if not model.startswith(pro.ALLOWED_MODELS):
         return _anthropic_error(400, "invalid_request_error", f"model {model!r} is not allowed for EditorGPT Pro")
     pristine = data                     # as the CLI sent it (images lifted, max_tokens capped)
-    endpoint, provider_headers = await asyncio.to_thread(_provider)
+    from brain import lm_gateway as _gw
+    pin = await asyncio.to_thread(_gw.pin_for, claims.get("cid"), claims["run"])      # the router store reads through asyncio.run: not inside this loop
+    endpoint, provider_headers = await asyncio.to_thread(_provider, (), pin)
     cut = claims["run"] in _RELAY_CUT
     _RELAY_CUT.discard(claims["run"])
     if endpoint == ANTHROPIC_RELAY and (cut or time.time() < _RELAY["down_until"] or len(body) > RELAY_MAX_BODY):
@@ -378,7 +409,7 @@ async def messages(request: Request):
         """The body for this provider. Anthropic bills a cache read at a twentieth of input: the history goes as sent, with 1-hour cache marks
         (trimming would rewrite the cache every 10 turns and cost more than it saves). Jarvis bills every input token in full: old turns are trimmed."""
         out, before = copy.deepcopy(pristine), None
-        if endpoint == ANTHROPIC_RELAY:
+        if _caches(endpoint):
             _long_cache(out)
         else:
             try:
@@ -399,10 +430,19 @@ async def messages(request: Request):
     from brain.http_ssl import ssl_context
     client = httpx.AsyncClient(timeout=httpx.Timeout(900, connect=20), verify=ssl_context())
     upstream, head = None, b""
-    for attempt in range(4):
+    waits = 0
+    for attempt in range(16 if pin else 4):
         # Jarvis now and then answers 200 with an SSE `error` event "could not authenticate with the provider" (or a 5xx) before any token: nothing has reached
         # the agent yet, so the same request is sent again (a run once ended on it after 40 turns, 2026-11-18)
+        if pin:
+            await _pinned_turn(pin)
         upstream = await client.send(client.build_request("POST", url, headers=headers, content=body), stream=True)
+        if pin and upstream.status_code == 429 and waits < 12:
+            # A pinned reseller on a low tier (AvalAI tier 1: 2 Opus requests a minute): wait out the limit here, the agent never sees it
+            await upstream.aread(); await upstream.aclose()
+            waits += 1; _PIN_LAST[pin] = time.monotonic() + 20
+            log.info("pro proxy: %s rate limit for run %s, waiting (%d)", pin, claims["run"], waits)
+            continue
         if upstream.status_code == 400 and untrimmed is not None:
             # the provider refused the shortened history: the same call goes once more exactly as the CLI sent it
             log.warning("pro proxy: trimmed history refused (%s) for run %s; sent untrimmed", (await upstream.aread())[:300], claims["run"])
@@ -532,6 +572,9 @@ async def claim(request: Request):
     secret = os.environ.get("PRO_WORKER_SECRET", "")
     if len(secret) < 32 or not hmac.compare_digest(request.headers.get("x-pro-worker", ""), secret):
         raise HTTPException(401, "invalid worker secret")
+    from app.agents.pro import managed
+    if managed.configured():                               # Claude Managed Agents runs every Pro message now (app/agents/pro/managed.py)
+        return {"run": None}
     record = await store.claim_pro()
     if record is None:
         return {"run": None}
@@ -573,6 +616,23 @@ async def claim(request: Request):
     return {"run": rid, "user": user, "cid": cid, "token": pro.token(rid, user, cid), "model": pro.MODEL,
             "text": text, "attachment_ids": request_data.get("attachment_ids") or [], "resume": resume, "raw": raw,
             "stop_generation": record["data"].get("stop_generation", generation(user, cid))}
+
+
+@router.get("/internal/pro/file/{ticket}")
+async def session_file(ticket: str):
+    """One attachment for the Anthropic relay (files too big for a request body). Public address, but only with a signed ticket that lives 30 minutes
+    and names one file; the owner is checked again here."""
+    from fastapi.responses import FileResponse
+    from app.agents.pro import managed
+    try:
+        claims = managed.read_ticket(ticket)
+        rows = await repo.get_attachments([claims["attachment"]], claims["cid"], claims["user"])
+        path = Path(rows[0]["path"])
+    except (ValueError, KeyError, IndexError, RuntimeError):
+        raise HTTPException(404, "not found")
+    if not path.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type="application/octet-stream", headers={"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex"})
 
 
 @router.get("/internal/pro/status")
@@ -1236,9 +1296,12 @@ async def admin_runs(request: Request, limit: int = 100):
         data = row.data or {}
         state = dict(data.get("pro") or {})
         state["spent_credits"] = max(int(state.get("spent_credits") or 0), ledger.get(row.id, {}).get("credits", 0))
+        rate = float((data.get("managed") or {}).get("credits_per_usd") or 0) or 250_000 * float((data.get("managed") or {}).get("markup") or 1)      # runs before fix53: 1 credit = $4 per million
+        markup, voice = float((data.get("managed") or {}).get("markup") or 1), int((data.get("managed") or {}).get("eleven_credits") or 0)
         out.append({"id": row.id, "user": row.user_key, "conversation_id": row.conversation_id, "status": row.status, "updated_at": row.updated_at.isoformat() if row.updated_at else None,
-                    "request": str((data.get("request") or {}).get("text") or "")[:200], "spent_credits": state.get("spent_credits"), "usd": round((state.get("spent_credits") or 0) * 4 / 1_000_000, 3),
-                    "calls": state.get("calls"), "turns": state.get("turns"), "outputs": len(state.get("outputs") or []), "error": data.get("error")})
+                    "request": str((data.get("request") or {}).get("text") or "")[:200], "spent_credits": state.get("spent_credits"), "usd": round((state.get("spent_credits") or 0) / rate, 3),
+                    "charged_usd": round((state.get("spent_credits") or 0) / rate * markup, 3), "elevenlabs_usd": round(voice / rate, 3),
+                    "calls": state.get("calls"), "turns": state.get("turns"), "elevenlabs_credits": voice, "outputs": len(state.get("outputs") or []), "error": data.get("error")})
     return {"runs": out}
 
 
@@ -1253,6 +1316,13 @@ async def admin_log(request: Request, run_id: str):
         row = (await db.execute(select(StudioAgentRun).where(StudioAgentRun.id == run_id))).scalar_one_or_none()
     if not row or row.agent_mode != "pro":
         raise HTTPException(404, "run not found")
+    from app.agents.pro import managed
+    remote = ((row.data or {}).get("managed") or {}).get("session_id")
+    if remote:
+        try:
+            return {"entries": await managed.session_log(remote), "console": managed.CONSOLE + remote}
+        except managed.ApiError as exc:
+            return {"entries": [], "note": str(exc)[:300], "console": managed.CONSOLE + remote}
     session = ((row.data or {}).get("pro") or {}).get("session_id")
     files = list((pro.RUNS / row.conversation_id / ".claude-config" / "projects").glob(f"*/{session}.jsonl")) if session else []
     if not files:

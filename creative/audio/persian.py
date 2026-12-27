@@ -99,12 +99,30 @@ def apply_pronunciations(text: str, entries: dict[str, str]) -> str:
     return text
 
 
+_VERB_STEMS = ("کن", "گیر", "تون", "توان", "ش", "خوا", "خور", "ر", "دون", "گ", "بین", "زن", "رس", "سوز", "کش", "ساز", "پرس", "آ", "خون", "خوان",
+               "ذار", "گذار", "بر", "بخش", "مون", "مان", "نویس", "د", "کرد", "گفت", "رفت", "زد", "دید", "ده", "دی", "دم", "دن", "خواب", "پوش",
+               "شنو", "فهم", "گرد", "چرخ", "ترس", "جنگ", "بند", "ریز", "سوخت", "شکن", "خند", "گری", "لرز", "فرست", "دو", "دوی", "یاد")
+_NOT_VERBS = {"میز", "میزان", "میراث", "میرزا", "میدان", "میدون", "میگو", "میخ", "میش", "میشل", "میکروب", "میکروفون", "میکس", "میگرن", "میدل",
+              "میرا", "میده", "میوه", "میهن", "میهمان", "میان", "میانه", "میلیون", "میلیارد", "میل", "میز‌ها", "میرغضب", "میرحسین", "میرد", "میکا", "میمون", "میرزایی", "میرسلیم"}
+_MI = re.compile(r"(?<![\w\u0600-\u06FF\u200c])(ن?می)(?=(?:%s)[\u0600-\u06FF]*)([\u0600-\u06FF]+)" % "|".join(sorted(_VERB_STEMS, key=len, reverse=True)))
+
+
+def half_spaces(text: str) -> str:
+    """The half-spaces a model often drops, put back where they are certain: the verb prefix «می/نمی» (میکنه → می‌کنه) and a plural after a final
+    «ه» (عضلهها → عضله‌ها). Without them the speech engine reads «میکنه» and «عضلههات» as one strange word."""
+    def verb(match: re.Match) -> str:
+        whole = match.group(1) + match.group(2)
+        return whole if whole in _NOT_VERBS or match.group(1) + match.group(2)[:2] in _NOT_VERBS else match.group(1) + "\u200c" + match.group(2)
+    text = _MI.sub(verb, text)
+    return re.sub(r"(?<=[\u0600-\u06FF])ه(?=ها(?:ی|یی|م|ت|ش|مون|تون|شون)?(?![\u0600-\u06FF]))", "ه\u200c", text)
+
+
 def speakable(text: str, pronunciations: dict[str, str] | None = None) -> str:
     """The text to send to a speech provider. English-only text is returned untouched except for the dictionary."""
     spoken = apply_pronunciations(text, pronunciations or {})
     if not is_persian(spoken):
         return spoken
-    return re.sub(r"[ \t]+", " ", spell_numbers(unify_letters(spoken))).strip()
+    return re.sub(r"[ \t]+", " ", spell_numbers(half_spaces(unify_letters(spoken)))).strip()
 
 
 def parse_dictionary(lines: list[str]) -> dict[str, str]:
