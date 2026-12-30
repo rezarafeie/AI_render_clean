@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Command gate of the EditorGPT server: runs the shell script in the body of POST /_ops/run for whoever holds the token. See README.md.
 
-It is root access. It listens on an address inside the server only (the site's Caddy brings /_ops/* over HTTPS), knows only the token's SHA-256, answers 404 to everybody else,
+It is root access. It listens on a socket file, no network port (the site's Caddy brings /_ops/* over HTTPS), knows only the token's SHA-256, answers 404 to everybody else,
 writes every command to the journal, and locks itself after 30 days without use.
 """
 import hashlib
@@ -18,8 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(os.environ.get("OPS_GATE_ROOT", "/opt/ops-gate"))
-BIND = os.environ.get("OPS_GATE_BIND", "127.0.0.1")
-PORT = int(os.environ.get("OPS_GATE_PORT", "8377"))
+SOCKET = os.environ.get("OPS_GATE_SOCKET", "/opt/ops-gate/gate.sock")
 MAX_BODY, MAX_SECONDS, IDLE_LOCK = 32 * 1024 * 1024, 3600, 30 * 86400
 slots = threading.BoundedSemaphore(6)
 
@@ -123,5 +122,19 @@ class Gate(BaseHTTPRequestHandler):
             p.wait()
 
 
+class Server(ThreadingHTTPServer):
+    address_family = socket.AF_UNIX
+
+    def server_bind(self):
+        Path(SOCKET).unlink(missing_ok=True)
+        old = os.umask(0o177)                                                  # root only
+        try: self.socket.bind(SOCKET)
+        finally: os.umask(old)
+        self.server_name, self.server_port = "ops-gate", 0
+
+    def get_request(self):
+        return self.socket.accept()[0], ("local", 0)
+
+
 if __name__ == "__main__":
-    ThreadingHTTPServer((BIND, PORT), Gate).serve_forever()
+    Server(SOCKET, Gate).serve_forever()
