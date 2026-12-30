@@ -17,5 +17,5 @@ Cloud sessions have no SSH: their only way out is HTTPS. This gate runs a shell 
 | switch off / on | `ssh direct systemctl stop ops-gate` / `start` |
 | remove | `REMOVE=1 install.sh` |
 
-The installer adds one route to the `editorgpt.ir` block of `/etc/caddy/Caddyfile`, keeps a copy, and puts it back when Caddy refuses it or the gate does
+The installer adds one route to the `editorgpt.ir` site in the Caddyfile of the container `editor-web`, keeps a copy, and puts it back when Caddy refuses it or the gate does
 not answer from outside. The secret is added to every request to `editorgpt.ir` from that environment, so sign-in cannot be tested on that host there.
