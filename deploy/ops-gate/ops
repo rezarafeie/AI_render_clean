@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs a script on the EditorGPT server through its command gate:  ops 'docker ps'   |   ops < script.sh   |   T=600 ops '...'
+# In a cloud session the token is added on the way by the environment's network secret; elsewhere set OPS_TOKEN.
+set -uo pipefail
+if [ $# -gt 0 ]; then body=$*; else body=$(cat); fi
+auth=(); [ -n "${OPS_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $OPS_TOKEN")
+printf '%s' "$body" | curl -sS -N -m $(( ${T:-120} + 30 )) ${auth[@]+"${auth[@]}"} -H "X-Timeout: ${T:-120}" -H 'Content-Type: text/plain' \
+  --data-binary @- "${OPS_URL:-https://editorgpt.ir}/_ops/run" | awk '{ if (NR>1) print last; last=$0; fflush() }
+  END { if (match(last, /^\[exit [0-9]+\]$/)) { c=substr(last,7)+0; exit c } print last; exit 125 }'
